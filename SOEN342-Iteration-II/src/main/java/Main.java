@@ -9,23 +9,87 @@ public class Main {
         Scanner kb = new Scanner(System.in);
         Database database = new Database(Paths.get(System.getProperty("ats.database", "appointments.db")));
         ScheduleRepository repository = new ScheduleRepository(database);
+        UserRepository userRepository = new UserRepository(database);
         Map<String, Schedule> schedules;
+        Map<String, User> users;
         try {
             database.initialize();
             schedules = repository.loadAll();
+            users = userRepository.loadAll();
         } catch (SQLException e) {
             System.out.println("Database error: " + e.getMessage());
             kb.close();
             return;
         }
+        User currentUser = null;
         boolean running = true;
 
         while (running) {
+            if (currentUser == null) {
+                System.out.println("\n 1. LogIn");
+                System.out.println(" 2. SignUp");
+                System.out.println(" 0. Exit");
+                System.out.print("Choice: ");
+                String option = kb.nextLine().trim();
+
+                try {
+                    switch (option) {
+                        case "1":
+                            System.out.print("Enter your User ID: ");
+                            String userId = kb.nextLine().trim();
+                            if (userId.isEmpty()) {
+                                throw new IllegalArgumentException("User ID is required.");
+                            }
+                            currentUser = users.get(userId);
+                            if (currentUser == null) {
+                                System.out.println("User ID not found. Please sign up first.");
+                                break;
+                            }
+                            System.out.println("Welcome back, " + currentUser.getUserId() + "!");
+                            break;
+                        case "2":
+                            System.out.print("Enter a new User ID: ");
+                            String newUserId = kb.nextLine().trim();
+                            if (newUserId.isEmpty()) {
+                                throw new IllegalArgumentException("User ID is required.");
+                            }
+                            if (users.containsKey(newUserId)) {
+                                System.out.println("User ID already exists. Please choose a different one.");
+                                break;
+                            }
+                            User addedUser = new User(newUserId);
+                            userRepository.save(addedUser);
+                            currentUser = addedUser;
+                            users.put(newUserId, currentUser);
+                            System.out.println("User created successfully! Welcome, " + currentUser.getUserId() + "!");
+                            break;
+                        case "0":
+                            running = false;
+                            break;
+                        default:
+                            System.out.println("Choose 0, 1, or 2.");
+                    }
+                } catch (SQLException e) {
+                    System.out.println("Database error: " + e.getMessage());
+                } catch (IllegalArgumentException e) {
+                    System.out.println("Invalid input: " + e.getMessage());
+                }
+
+                if (!running) {
+                    break;
+                }
+                if (currentUser == null) {
+                    continue;
+                }
+            }
+
             System.out.println("\n1. Add/select professional");
             System.out.println("2. Make availability");
             System.out.println("3. View all availability");
             System.out.println("4. Import from CSV");
             System.out.println("5. Export to CSV");
+            System.out.println("6. Book appointment");
+            System.out.println("7. LogOut");
             System.out.println("0. Exit");
             System.out.print("Choice: ");
             String choice = kb.nextLine().trim();
@@ -133,8 +197,39 @@ public class Main {
                         break;
                     }
 
+                    case "6":
+                        System.out.print("Professional ID: ");
+                        String professionalId = kb.nextLine().trim();
+                        Schedule selectedSchedule = schedules.get(professionalId);
+                        if (selectedSchedule == null) {
+                            System.out.println("Professional not found.");
+                            break;
+                        }
+
+                        System.out.print("Appointment ID: ");
+                        String appointmentId = kb.nextLine().trim();
+                        System.out.print("Service Name: ");
+                        String serviceName = kb.nextLine().trim();
+                        System.out.print("Requested Start (yyyy-MM-ddTHH:mm): ");
+                        LocalDateTime requestedStart = LocalDateTime.parse(kb.nextLine().trim());
+                        System.out.print("Requested End (yyyy-MM-ddTHH:mm): ");
+                        LocalDateTime requestedEnd = LocalDateTime.parse(kb.nextLine().trim());
+
+                        String userId = currentUser.getUserId();
+                        Appointment request = selectedSchedule.requestAppointment(
+                                appointmentId, userId, serviceName, requestedStart, requestedEnd);
+                        selectedSchedule.updateSchedule(appointmentId, requestedStart, requestedEnd);
+                        selectedSchedule.bookAppointment(appointmentId, userId, request.getStatus(),
+                                serviceName, requestedStart, requestedEnd);
+                        repository.save(selectedSchedule);
+                        System.out.println("Appointment booked successfully.");
+                        break;
+                    case "7":
+                        System.out.println("Logged out.");
+                        currentUser = null;
+                        break;
                     default:
-                        System.out.println("Choose 0, 1, 2, 3, 4, or 5.");
+                        System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, or 7.");
                 }
             } catch (SQLException e) {
                 System.out.println("Database error: " + e.getMessage());

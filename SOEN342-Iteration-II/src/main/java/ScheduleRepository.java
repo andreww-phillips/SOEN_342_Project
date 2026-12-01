@@ -15,6 +15,7 @@ public class ScheduleRepository {
 
     public Map<String, Schedule> loadAll() throws SQLException {
         Map<String, Schedule> schedules = new LinkedHashMap<>();
+        Map<Long, TimeSlot> slots = new HashMap<>();
         try (Connection connection = database.connect()) {
             connection.setAutoCommit(false);
             try (PreparedStatement statement = connection.prepareStatement("""
@@ -45,9 +46,29 @@ public class ScheduleRepository {
             try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM time_slot ORDER BY slot_id");
                  ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    schedules.get(rows.getString("professional_id")).addTimeSlot(new TimeSlot(
+                    TimeSlot slot = new TimeSlot(
                             LocalDateTime.parse(rows.getString("start_time"), TIME_FORMAT),
-                            LocalDateTime.parse(rows.getString("end_time"), TIME_FORMAT)));
+                            LocalDateTime.parse(rows.getString("end_time"), TIME_FORMAT));
+                    slot.setSlotId(rows.getLong("slot_id"));
+                    slots.put(slot.getSlotId(), slot);
+                    schedules.get(rows.getString("professional_id")).addTimeSlot(slot);
+                }
+            }
+            try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM appointment ORDER BY rowid");
+                 ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    Appointment appointment = new Appointment(rows.getString("appointment_id"), rows.getString("user_id"),
+                            rows.getString("status"), rows.getString("service_name"),
+                            parseTime(rows.getString("requested_start")), parseTime(rows.getString("requested_end")));
+                    appointment.bookedAt = parseTime(rows.getString("booked_at"));
+                    appointment.arrivedAt = parseTime(rows.getString("arrived_at"));
+                    if (rows.getObject("slot_id") != null) {
+                        TimeSlot slot = slots.get(rows.getLong("slot_id"));
+                        appointment.setTimeSlot(slot);
+                        appointment.markScheduleUpdated();
+                        slot.setIsAvailable(false);
+                    }
+                    schedules.get(rows.getString("professional_id")).getAppointments().add(appointment);
                 }
             }
             connection.commit();
@@ -62,9 +83,11 @@ public class ScheduleRepository {
     public void saveAll(Collection<Schedule> schedules) throws SQLException {
         try (Connection connection = database.connect()) {
             connection.setAutoCommit(false);
+            Map<TimeSlot, Long> savedSlotIds = new IdentityHashMap<>();
             try {
-                for (Schedule schedule : schedules) save(connection, schedule);
+                for (Schedule schedule : schedules) save(connection, schedule, savedSlotIds);
                 connection.commit();
+                savedSlotIds.forEach((slot, slotId) -> slot.setSlotId(slotId));
             } catch (SQLException | RuntimeException e) {
                 connection.rollback();
                 throw e;
@@ -72,9 +95,14 @@ public class ScheduleRepository {
         }
     }
 
-    private void save(Connection connection, Schedule schedule) throws SQLException {
+    private void save(Connection connection, Schedule schedule, Map<TimeSlot, Long> savedSlotIds) throws SQLException {
         HealthcareProfessional professional = schedule.getProfessional();
         String id = professional.getProfessionalId();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO app_user (user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING")) {
+            statement.setString(1, id);
+            statement.executeUpdate();
+        }
         try (PreparedStatement statement = connection.prepareStatement("""
                 INSERT INTO healthcare_professional (professional_id, name, profession) VALUES (?, ?, ?)
                 ON CONFLICT(professional_id) DO UPDATE SET name = excluded.name, profession = excluded.profession
@@ -89,7 +117,15 @@ public class ScheduleRepository {
             statement.setString(1, id);
             statement.executeUpdate();
         }
-        saveTimeSlots(connection, schedule);
+        List<Long> removedSlotIds = saveTimeSlots(connection, schedule, savedSlotIds);
+        saveAppointments(connection, schedule, savedSlotIds);
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM time_slot WHERE slot_id = ?")) {
+            for (long slotId : removedSlotIds) {
+                statement.setLong(1, slotId);
+                statement.addBatch();
+            }
+            statement.executeBatch();
+        }
         try (PreparedStatement statement = connection.prepareStatement(
                 "DELETE FROM professional_specialty WHERE professional_id = ?")) {
             statement.setString(1, id);
@@ -113,8 +149,9 @@ public class ScheduleRepository {
         }
     }
 
-    private void saveTimeSlots(Connection connection, Schedule schedule) throws SQLException {
+    private List<Long> saveTimeSlots(Connection connection, Schedule schedule, Map<TimeSlot, Long> savedSlotIds) throws SQLException {
         String id = schedule.getProfessional().getProfessionalId();
+        Map<Long, SlotPeriod> storedSlots = new LinkedHashMap<>();
         Map<SlotPeriod, Deque<Long>> remainingSlots = new LinkedHashMap<>();
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT slot_id, start_time, end_time FROM time_slot WHERE professional_id = ? ORDER BY slot_id")) {
@@ -122,34 +159,89 @@ public class ScheduleRepository {
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     SlotPeriod period = new SlotPeriod(rows.getString("start_time"), rows.getString("end_time"));
-                    remainingSlots.computeIfAbsent(period, key -> new ArrayDeque<>()).addLast(rows.getLong("slot_id"));
+                    storedSlots.put(rows.getLong("slot_id"), period);
                 }
             }
         }
+        for (TimeSlot slot : schedule.getTimeSlots()) {
+            if (slot.getSlotId() != null) {
+                SlotPeriod period = storedSlots.remove(slot.getSlotId());
+                SlotPeriod expected = new SlotPeriod(formatTime(slot.getStart()), formatTime(slot.getEnd()));
+                if (!expected.equals(period)) {
+                    throw new SQLException("Saved time slot no longer exists or does not match this schedule.");
+                }
+                savedSlotIds.put(slot, slot.getSlotId());
+            }
+        }
+        storedSlots.forEach((slotId, period) ->
+                remainingSlots.computeIfAbsent(period, key -> new ArrayDeque<>()).addLast(slotId));
         try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO time_slot (professional_id, start_time, end_time) VALUES (?, ?, ?)")) {
+                "INSERT INTO time_slot (professional_id, start_time, end_time) VALUES (?, ?, ?) RETURNING slot_id")) {
             for (TimeSlot slot : schedule.getTimeSlots()) {
+                if (slot.getSlotId() != null) continue;
                 SlotPeriod period = new SlotPeriod(slot.getStart().format(TIME_FORMAT), slot.getEnd().format(TIME_FORMAT));
                 Deque<Long> matchingIds = remainingSlots.get(period);
                 if (matchingIds != null && !matchingIds.isEmpty()) {
-                    matchingIds.removeFirst();
+                    savedSlotIds.put(slot, matchingIds.removeFirst());
                     continue;
                 }
                 statement.setString(1, id);
                 statement.setString(2, period.start());
                 statement.setString(3, period.end());
-                statement.addBatch();
-            }
-            statement.executeBatch();
-        }
-        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM time_slot WHERE slot_id = ?")) {
-            for (Deque<Long> unusedIds : remainingSlots.values()) {
-                for (long slotId : unusedIds) {
-                    statement.setLong(1, slotId);
-                    statement.addBatch();
+                try (ResultSet rows = statement.executeQuery()) {
+                    if (!rows.next()) throw new SQLException("Could not retrieve the saved time-slot ID.");
+                    savedSlotIds.put(slot, rows.getLong("slot_id"));
                 }
             }
-            statement.executeBatch();
         }
+        List<Long> removedIds = new ArrayList<>();
+        for (Deque<Long> unusedIds : remainingSlots.values()) removedIds.addAll(unusedIds);
+        return removedIds;
+    }
+
+    private void saveAppointments(Connection connection, Schedule schedule, Map<TimeSlot, Long> savedSlotIds) throws SQLException {
+        Set<String> appointmentIds = new HashSet<>();
+        for (Appointment appointment : schedule.getAppointments()) {
+            if (!appointmentIds.add(appointment.appointmentId)) throw new SQLException("Duplicate appointment ID.");
+        }
+        try (PreparedStatement statement = connection.prepareStatement("""
+                INSERT INTO appointment (appointment_id, professional_id, user_id, status, service_name,
+                    requested_start, requested_end, booked_at, arrived_at, slot_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(appointment_id) DO UPDATE SET status = excluded.status, service_name = excluded.service_name,
+                    requested_start = excluded.requested_start, requested_end = excluded.requested_end,
+                    booked_at = excluded.booked_at, arrived_at = excluded.arrived_at, slot_id = excluded.slot_id
+                WHERE appointment.professional_id = excluded.professional_id AND appointment.user_id = excluded.user_id
+                """)) {
+            for (Appointment appointment : schedule.getAppointments()) {
+                TimeSlot slot = appointment.getTimeSlot();
+                Long slotId = slot == null ? null : savedSlotIds.get(slot);
+                if (appointment.isScheduleUpdated() != (slot != null) || (slot != null && (slotId == null
+                        || slot.isAvailable || !slot.getStart().equals(appointment.requestedStart)
+                        || !slot.getEnd().equals(appointment.requestedEnd)))) {
+                    throw new SQLException("Appointment reservation must match a time slot in its schedule.");
+                }
+                statement.setString(1, appointment.appointmentId);
+                statement.setString(2, schedule.getProfessional().getProfessionalId());
+                statement.setString(3, appointment.userId);
+                statement.setString(4, appointment.status);
+                statement.setString(5, appointment.serviceName);
+                statement.setString(6, formatTime(appointment.requestedStart));
+                statement.setString(7, formatTime(appointment.requestedEnd));
+                statement.setString(8, formatTime(appointment.bookedAt));
+                statement.setString(9, formatTime(appointment.arrivedAt));
+                if (slotId == null) statement.setNull(10, Types.INTEGER);
+                else statement.setLong(10, slotId);
+                if (statement.executeUpdate() != 1) throw new SQLException("Appointment ID belongs to another booking.");
+            }
+        }
+    }
+
+    private static LocalDateTime parseTime(String value) {
+        return value == null ? null : LocalDateTime.parse(value, TIME_FORMAT);
+    }
+
+    private static String formatTime(LocalDateTime value) {
+        return value == null ? null : value.format(TIME_FORMAT);
     }
 }
