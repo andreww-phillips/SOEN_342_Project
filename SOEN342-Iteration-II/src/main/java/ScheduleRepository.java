@@ -1,3 +1,4 @@
+import java.math.BigDecimal;
 import java.sql.*;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -8,7 +9,7 @@ public class ScheduleRepository {
     private final Database database;
 
     private record SlotPeriod(String start, String end) {}
-    private record ResourceRequirement(String resourceType, int quantity) {}
+    private record ResourceRequirement(Resource resource, int quantity) {}
 
     public ScheduleRepository(Database database) {
         this.database = database;
@@ -74,7 +75,14 @@ public class ScheduleRepository {
             }
             for (Schedule schedule : schedules.values()) {
                 for (Appointment appointment : schedule.getAppointments()) {
-                    saveResourceAllocations(connection, appointment);
+                    appointment.setWaitingListEntry(loadWaitingListEntry(connection, appointment.appointmentId));
+                    if ("confirmed".equals(appointment.status)
+                            && !saveResourceAllocations(connection, appointment)) {
+                        moveToWaitlist(connection, appointment,
+                                schedule.getProfessional().getProfessionalId());
+                    } else if (!"confirmed".equals(appointment.status)) {
+                        saveResourceAllocations(connection, appointment);
+                    }
                 }
             }
             connection.commit();
@@ -82,16 +90,19 @@ public class ScheduleRepository {
         return schedules;
     }
 
-    public void save(Schedule schedule) throws SQLException {
-        saveAll(List.of(schedule));
+    public Set<String> save(Schedule schedule) throws SQLException {
+        return saveAll(List.of(schedule));
     }
 
-    public void saveAll(Collection<Schedule> schedules) throws SQLException {
+    public Set<String> saveAll(Collection<Schedule> schedules) throws SQLException {
+        Set<String> waitlistedAppointmentIds = new LinkedHashSet<>();
         try (Connection connection = database.connect()) {
             connection.setAutoCommit(false);
             Map<TimeSlot, Long> savedSlotIds = new IdentityHashMap<>();
             try {
-                for (Schedule schedule : schedules) save(connection, schedule, savedSlotIds);
+                for (Schedule schedule : schedules) {
+                    save(connection, schedule, savedSlotIds, waitlistedAppointmentIds);
+                }
                 connection.commit();
                 savedSlotIds.forEach((slot, slotId) -> slot.setSlotId(slotId));
             } catch (SQLException | RuntimeException e) {
@@ -99,9 +110,11 @@ public class ScheduleRepository {
                 throw e;
             }
         }
+        return waitlistedAppointmentIds;
     }
 
-    private void save(Connection connection, Schedule schedule, Map<TimeSlot, Long> savedSlotIds) throws SQLException {
+    private void save(Connection connection, Schedule schedule, Map<TimeSlot, Long> savedSlotIds,
+            Set<String> waitlistedAppointmentIds) throws SQLException {
         HealthcareProfessional professional = schedule.getProfessional();
         String id = professional.getProfessionalId();
         try (PreparedStatement statement = connection.prepareStatement(
@@ -124,7 +137,7 @@ public class ScheduleRepository {
             statement.executeUpdate();
         }
         List<Long> removedSlotIds = saveTimeSlots(connection, schedule, savedSlotIds);
-        saveAppointments(connection, schedule, savedSlotIds);
+        saveAppointments(connection, schedule, savedSlotIds, waitlistedAppointmentIds);
         try (PreparedStatement statement = connection.prepareStatement("DELETE FROM time_slot WHERE slot_id = ?")) {
             for (long slotId : removedSlotIds) {
                 statement.setLong(1, slotId);
@@ -205,7 +218,8 @@ public class ScheduleRepository {
         return removedIds;
     }
 
-    private void saveAppointments(Connection connection, Schedule schedule, Map<TimeSlot, Long> savedSlotIds) throws SQLException {
+    private void saveAppointments(Connection connection, Schedule schedule, Map<TimeSlot, Long> savedSlotIds,
+            Set<String> waitlistedAppointmentIds) throws SQLException {
         Set<String> appointmentIds = new HashSet<>();
         for (Appointment appointment : schedule.getAppointments()) {
             if (!appointmentIds.add(appointment.appointmentId)) throw new SQLException("Duplicate appointment ID.");
@@ -239,23 +253,50 @@ public class ScheduleRepository {
                 if (slotId == null) statement.setNull(10, Types.INTEGER);
                 else statement.setLong(10, slotId);
                 if (statement.executeUpdate() != 1) throw new SQLException("Appointment ID belongs to another booking.");
-                saveResourceAllocations(connection, appointment);
+                if ("confirmed".equals(appointment.status)) {
+                    if (saveResourceAllocations(connection, appointment)) {
+                        markWaitlistFulfilled(connection, appointment.appointmentId);
+                    } else {
+                        moveToWaitlist(connection, appointment, schedule.getProfessional().getProfessionalId());
+                        waitlistedAppointmentIds.add(appointment.appointmentId);
+                    }
+                } else {
+                    saveResourceAllocations(connection, appointment);
+                }
             }
         }
     }
 
-    private void saveResourceAllocations(Connection connection, Appointment appointment) throws SQLException {
-        List<ResourceRequirement> requirements = loadResourceRequirements(connection, appointment.serviceName);
-        if (!"confirmed".equals(appointment.status) || requirements.isEmpty()) {
-            deleteResourceAllocations(connection, appointment.appointmentId);
-            return;
+    private boolean saveResourceAllocations(Connection connection, Appointment appointment) throws SQLException {
+        MedicalService service = loadMedicalService(connection, appointment.serviceName);
+        appointment.setMedicalService(service);
+        List<ResourceRequirement> requirements = new ArrayList<>();
+        for (Map.Entry<Resource, Integer> requirement : service.getRequiredResources().entrySet()) {
+            requirements.add(new ResourceRequirement(requirement.getKey(), requirement.getValue()));
         }
-        if (hasValidResourceAllocations(connection, appointment, requirements)) return;
+        if (!"confirmed".equals(appointment.status)) {
+            deleteResourceAllocations(connection, appointment.appointmentId);
+            appointment.setAllocatedResources(List.of());
+            return true;
+        }
+        if (requirements.isEmpty()) {
+            deleteResourceAllocations(connection, appointment.appointmentId);
+            appointment.setAllocatedResources(List.of());
+            markWaitlistFulfilled(connection, appointment.appointmentId);
+            return true;
+        }
+        if (hasValidResourceAllocations(connection, appointment, requirements)) {
+            appointment.setAllocatedResources(loadAllocatedResources(connection, appointment.appointmentId));
+            markWaitlistFulfilled(connection, appointment.appointmentId);
+            return true;
+        }
 
         deleteResourceAllocations(connection, appointment.appointmentId);
         Set<String> selectedResources = new HashSet<>();
+        List<Resource> allocatedResources = new ArrayList<>();
         try (PreparedStatement candidates = connection.prepareStatement("""
-                SELECT r.resource_id FROM resource r
+                SELECT r.resource_id, r.display_name, r.resource_type
+                FROM resource r
                 WHERE r.resource_type = ?
                   AND NOT EXISTS (
                       SELECT 1
@@ -273,7 +314,7 @@ public class ScheduleRepository {
              PreparedStatement insert = connection.prepareStatement(
                      "INSERT INTO resource_allocation (appointment_id, resource_id) VALUES (?, ?)")) {
             for (ResourceRequirement requirement : requirements) {
-                candidates.setString(1, requirement.resourceType());
+                candidates.setString(1, requirement.resource().getResourceType());
                 candidates.setString(2, appointment.appointmentId);
                 candidates.setString(3, formatTime(appointment.requestedEnd));
                 candidates.setString(4, formatTime(appointment.requestedStart));
@@ -282,45 +323,91 @@ public class ScheduleRepository {
                     while (rows.next() && allocated < requirement.quantity()) {
                         String resourceId = rows.getString("resource_id");
                         if (!selectedResources.add(resourceId)) continue;
+                        Resource resource = new Resource(resourceId, rows.getString("display_name"),
+                                rows.getString("resource_type"));
                         insert.setString(1, appointment.appointmentId);
                         insert.setString(2, resourceId);
                         insert.executeUpdate();
+                        allocatedResources.add(resource);
                         allocated++;
                     }
                 }
                 if (allocated != requirement.quantity()) {
-                    throw new SQLException("No available " + requirement.resourceType()
-                            + " resource for service '" + appointment.serviceName + "'.");
+                    deleteResourceAllocations(connection, appointment.appointmentId);
+                    appointment.setAllocatedResources(List.of());
+                    return false;
                 }
             }
         }
+        appointment.setAllocatedResources(allocatedResources);
+        markWaitlistFulfilled(connection, appointment.appointmentId);
+        return true;
     }
 
-    private List<ResourceRequirement> loadResourceRequirements(Connection connection, String serviceName)
-            throws SQLException {
-        List<ResourceRequirement> requirements = new ArrayList<>();
+    private MedicalService loadMedicalService(Connection connection, String serviceName) throws SQLException {
+        BigDecimal fee = null;
+        Boolean requiredReferral = null;
+        String storedName = serviceName;
         try (PreparedStatement statement = connection.prepareStatement("""
-                SELECT resource_type, quantity
-                FROM service_resource_requirement
-                WHERE service_name = ?
-                ORDER BY resource_type
+                SELECT name, fee, required_referral FROM medical_service WHERE name = ?
+                """)) {
+            statement.setString(1, serviceName);
+            try (ResultSet rows = statement.executeQuery()) {
+                if (rows.next()) {
+                    storedName = rows.getString("name");
+                    String storedFee = rows.getString("fee");
+                    if (storedFee != null) fee = new BigDecimal(storedFee);
+                    int referralValue = rows.getInt("required_referral");
+                    if (!rows.wasNull()) requiredReferral = referralValue != 0;
+                }
+            }
+        }
+        MedicalService service = new MedicalService(storedName, fee, requiredReferral);
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT requirement.resource_type, requirement.quantity, resource_type.display_name
+                FROM service_resource_requirement requirement
+                JOIN resource_type ON resource_type.resource_type = requirement.resource_type
+                WHERE requirement.service_name = ?
+                ORDER BY requirement.resource_type
                 """)) {
             statement.setString(1, serviceName);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    requirements.add(new ResourceRequirement(rows.getString("resource_type"),
-                            rows.getInt("quantity")));
+                    String resourceType = rows.getString("resource_type");
+                    Resource requiredResource = new Resource(
+                            "requirement-" + resourceType, rows.getString("display_name"), resourceType);
+                    service.addRequiredResource(requiredResource, rows.getInt("quantity"));
                 }
             }
         }
-        return requirements;
+        return service;
+    }
+
+    private List<Resource> loadAllocatedResources(Connection connection, String appointmentId) throws SQLException {
+        List<Resource> resources = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT r.resource_id, r.display_name, r.resource_type
+                FROM resource_allocation allocation
+                JOIN resource r ON r.resource_id = allocation.resource_id
+                WHERE allocation.appointment_id = ?
+                ORDER BY r.resource_id
+                """)) {
+            statement.setString(1, appointmentId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    resources.add(new Resource(rows.getString("resource_id"), rows.getString("display_name"),
+                            rows.getString("resource_type")));
+                }
+            }
+        }
+        return resources;
     }
 
     private boolean hasValidResourceAllocations(Connection connection, Appointment appointment,
             List<ResourceRequirement> requirements) throws SQLException {
         Map<String, Integer> expected = new TreeMap<>();
         for (ResourceRequirement requirement : requirements) {
-            expected.put(requirement.resourceType(), requirement.quantity());
+            expected.put(requirement.resource().getResourceType(), requirement.quantity());
         }
         Map<String, Integer> existing = new TreeMap<>();
         try (PreparedStatement statement = connection.prepareStatement("""
@@ -358,6 +445,73 @@ public class ScheduleRepository {
             try (ResultSet rows = statement.executeQuery()) {
                 return !rows.next();
             }
+        }
+    }
+
+    private void moveToWaitlist(Connection connection, Appointment appointment, String professionalId)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                UPDATE appointment
+                SET status = 'waitlisted', booked_at = NULL, arrived_at = NULL, slot_id = NULL
+                WHERE appointment_id = ?
+                """)) {
+            statement.setString(1, appointment.appointmentId);
+            statement.executeUpdate();
+        }
+        WaitingListEntry entry = new WaitingListEntry(
+                appointment.appointmentId, appointment.appointmentId, appointment.userId, professionalId,
+                appointment.serviceName, "normal", appointment.requestedStart, appointment.requestedEnd, "waiting");
+        try (PreparedStatement statement = connection.prepareStatement("""
+                INSERT INTO waiting_list_entry (entry_id, appointment_id, patient_id, preferred_professional_id,
+                    service_name, priority, preferred_start, preferred_end, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(appointment_id) DO UPDATE SET patient_id = excluded.patient_id,
+                    preferred_professional_id = excluded.preferred_professional_id,
+                    service_name = excluded.service_name, priority = excluded.priority,
+                    preferred_start = excluded.preferred_start, preferred_end = excluded.preferred_end,
+                    status = excluded.status
+                """)) {
+            statement.setString(1, entry.getEntryId());
+            statement.setString(2, entry.getAppointmentId());
+            statement.setString(3, entry.getPatientId());
+            statement.setString(4, entry.getPreferredProfessionalId());
+            statement.setString(5, entry.getServiceName());
+            statement.setString(6, entry.getPriority());
+            statement.setString(7, formatTime(entry.getPreferredStartDate()));
+            statement.setString(8, formatTime(entry.getPreferredEndDate()));
+            statement.setString(9, entry.getStatus());
+            statement.executeUpdate();
+        }
+        appointment.setStatus("waitlisted");
+        appointment.setBookedAt(null);
+        appointment.arrivedAt = null;
+        appointment.clearScheduleAllocation();
+        appointment.setAllocatedResources(List.of());
+        appointment.setWaitingListEntry(entry);
+    }
+
+    private WaitingListEntry loadWaitingListEntry(Connection connection, String appointmentId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT * FROM waiting_list_entry WHERE appointment_id = ?
+                """)) {
+            statement.setString(1, appointmentId);
+            try (ResultSet rows = statement.executeQuery()) {
+                if (!rows.next()) return null;
+                return new WaitingListEntry(rows.getString("entry_id"), rows.getString("appointment_id"),
+                        rows.getString("patient_id"), rows.getString("preferred_professional_id"),
+                        rows.getString("service_name"), rows.getString("priority"),
+                        parseTime(rows.getString("preferred_start")), parseTime(rows.getString("preferred_end")),
+                        rows.getString("status"));
+            }
+        }
+    }
+
+    private void markWaitlistFulfilled(Connection connection, String appointmentId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
+                UPDATE waiting_list_entry SET status = 'fulfilled' WHERE appointment_id = ?
+                """)) {
+            statement.setString(1, appointmentId);
+            statement.executeUpdate();
         }
     }
 

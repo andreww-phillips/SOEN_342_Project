@@ -90,6 +90,13 @@ public class Database {
                         )
                         """);
                 statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS medical_service (
+                            name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE CHECK (trim(name) <> ''),
+                            fee TEXT,
+                            required_referral INTEGER CHECK (required_referral IN (0, 1))
+                        )
+                        """);
+                statement.executeUpdate("""
                         CREATE TABLE IF NOT EXISTS resource_type (
                             resource_type TEXT PRIMARY KEY NOT NULL CHECK (trim(resource_type) <> ''),
                             display_name TEXT NOT NULL CHECK (trim(display_name) <> ''),
@@ -120,6 +127,21 @@ public class Database {
                             PRIMARY KEY (appointment_id, resource_id)
                         )
                         """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS waiting_list_entry (
+                            entry_id TEXT PRIMARY KEY NOT NULL CHECK (trim(entry_id) <> ''),
+                            appointment_id TEXT NOT NULL UNIQUE
+                                REFERENCES appointment(appointment_id) ON DELETE CASCADE,
+                            patient_id TEXT NOT NULL REFERENCES app_user(user_id),
+                            preferred_professional_id TEXT NOT NULL REFERENCES schedule(professional_id),
+                            service_name TEXT NOT NULL CHECK (trim(service_name) <> ''),
+                            priority TEXT NOT NULL CHECK (trim(priority) <> ''),
+                            preferred_start TEXT NOT NULL,
+                            preferred_end TEXT NOT NULL,
+                            status TEXT NOT NULL CHECK (trim(status) <> ''),
+                            CHECK (preferred_start < preferred_end)
+                        )
+                        """);
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS appointment_user ON appointment(user_id)");
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS appointment_schedule ON appointment(professional_id)");
                 statement.executeUpdate("""
@@ -140,6 +162,11 @@ public class Database {
                             ('ultrasound-machine-1', 'ultrasound_machine', 'Ultrasound machine 1'),
                             ('nurse-role-1', 'nurse_role', 'Nurse role capacity 1'),
                             ('nurse-role-2', 'nurse_role', 'Nurse role capacity 2')
+                        """);
+                statement.executeUpdate("""
+                        INSERT OR IGNORE INTO medical_service (name, fee, required_referral) VALUES
+                            ('routine exam', NULL, NULL),
+                            ('ultrasound', NULL, NULL)
                         """);
                 statement.executeUpdate("""
                         INSERT OR IGNORE INTO service_resource_requirement (service_name, resource_type, quantity) VALUES
