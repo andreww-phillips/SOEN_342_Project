@@ -1,12 +1,23 @@
 import java.io.IOException;
 import java.nio.file.*;
+import java.sql.SQLException;
 import java.time.*;
 import java.util.*;
 
 public class Main {
     public static void main(String[] args) {
         Scanner kb = new Scanner(System.in);
-        Map<String, Schedule> schedules = new LinkedHashMap<>();
+        Database database = new Database(Paths.get(System.getProperty("ats.database", "appointments.db")));
+        ScheduleRepository repository = new ScheduleRepository(database);
+        Map<String, Schedule> schedules;
+        try {
+            database.initialize();
+            schedules = repository.loadAll();
+        } catch (SQLException e) {
+            System.out.println("Database error: " + e.getMessage());
+            kb.close();
+            return;
+        }
         boolean running = true;
 
         while (running) {
@@ -40,8 +51,10 @@ public class Main {
                             if (name.isEmpty() || profession.isEmpty()) {
                                 throw new IllegalArgumentException("Name and profession are required.");
                             }
-                            schedules.put(id, new Schedule(new HealthcareProfessional(id, name, profession)));
-                            System.out.println("Professional added in memory.");
+                            Schedule added = new Schedule(new HealthcareProfessional(id, name, profession));
+                            repository.save(added);
+                            schedules.put(id, added);
+                            System.out.println("Professional saved.");
                         }
                         break;
 
@@ -76,6 +89,7 @@ public class Main {
                         System.out.print("End time (HH:mm): ");
                         LocalTime end = LocalTime.parse(kb.nextLine().trim());
                         int count = schedule.makeAvailability(from, to, repeat, weekdays, start, end);
+                        repository.save(schedule);
                         System.out.println("Created " + count + " time slots for " + schedule.getProfessional().getName());
                         break;
 
@@ -92,6 +106,7 @@ public class Main {
                         System.out.print("CSV file to import: ");
                         Path source = Paths.get(kb.nextLine().replace("\"", "").trim());
                         CsvHandler.ImportResult result = CsvHandler.importFrom(source, schedules);
+                        repository.saveAll(schedules.values());
                         System.out.println("Imported " + result.slotsImported + " time slots from " + result.rowsRead
                                 + " rows; " + result.professionalsAdded + " new professionals.");
                         if (result.duplicatesSkipped > 0) {
@@ -120,6 +135,14 @@ public class Main {
 
                     default:
                         System.out.println("Choose 0, 1, 2, 3, 4, or 5.");
+                }
+            } catch (SQLException e) {
+                System.out.println("Database error: " + e.getMessage());
+                try {
+                    schedules = repository.loadAll();
+                } catch (SQLException reloadError) {
+                    System.out.println("Could not reload saved schedules: " + reloadError.getMessage());
+                    running = false;
                 }
             } catch (NoSuchFileException e) {
                 System.out.println("File not found: " + e.getFile());
