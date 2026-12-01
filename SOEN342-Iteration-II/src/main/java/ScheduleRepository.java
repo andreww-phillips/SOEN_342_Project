@@ -8,6 +8,7 @@ public class ScheduleRepository {
     private final Database database;
 
     private record SlotPeriod(String start, String end) {}
+    private record ResourceRequirement(String resourceType, int quantity) {}
 
     public ScheduleRepository(Database database) {
         this.database = database;
@@ -69,6 +70,11 @@ public class ScheduleRepository {
                         slot.setIsAvailable(false);
                     }
                     schedules.get(rows.getString("professional_id")).getAppointments().add(appointment);
+                }
+            }
+            for (Schedule schedule : schedules.values()) {
+                for (Appointment appointment : schedule.getAppointments()) {
+                    saveResourceAllocations(connection, appointment);
                 }
             }
             connection.commit();
@@ -233,7 +239,133 @@ public class ScheduleRepository {
                 if (slotId == null) statement.setNull(10, Types.INTEGER);
                 else statement.setLong(10, slotId);
                 if (statement.executeUpdate() != 1) throw new SQLException("Appointment ID belongs to another booking.");
+                saveResourceAllocations(connection, appointment);
             }
+        }
+    }
+
+    private void saveResourceAllocations(Connection connection, Appointment appointment) throws SQLException {
+        List<ResourceRequirement> requirements = loadResourceRequirements(connection, appointment.serviceName);
+        if (!"confirmed".equals(appointment.status) || requirements.isEmpty()) {
+            deleteResourceAllocations(connection, appointment.appointmentId);
+            return;
+        }
+        if (hasValidResourceAllocations(connection, appointment, requirements)) return;
+
+        deleteResourceAllocations(connection, appointment.appointmentId);
+        Set<String> selectedResources = new HashSet<>();
+        try (PreparedStatement candidates = connection.prepareStatement("""
+                SELECT r.resource_id FROM resource r
+                WHERE r.resource_type = ?
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM resource_allocation allocation
+                      JOIN appointment other_appointment
+                          ON other_appointment.appointment_id = allocation.appointment_id
+                      WHERE allocation.resource_id = r.resource_id
+                        AND allocation.appointment_id <> ?
+                        AND other_appointment.status = 'confirmed'
+                        AND other_appointment.requested_start < ?
+                        AND ? < other_appointment.requested_end
+                  )
+                ORDER BY r.resource_id
+                """);
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO resource_allocation (appointment_id, resource_id) VALUES (?, ?)")) {
+            for (ResourceRequirement requirement : requirements) {
+                candidates.setString(1, requirement.resourceType());
+                candidates.setString(2, appointment.appointmentId);
+                candidates.setString(3, formatTime(appointment.requestedEnd));
+                candidates.setString(4, formatTime(appointment.requestedStart));
+                int allocated = 0;
+                try (ResultSet rows = candidates.executeQuery()) {
+                    while (rows.next() && allocated < requirement.quantity()) {
+                        String resourceId = rows.getString("resource_id");
+                        if (!selectedResources.add(resourceId)) continue;
+                        insert.setString(1, appointment.appointmentId);
+                        insert.setString(2, resourceId);
+                        insert.executeUpdate();
+                        allocated++;
+                    }
+                }
+                if (allocated != requirement.quantity()) {
+                    throw new SQLException("No available " + requirement.resourceType()
+                            + " resource for service '" + appointment.serviceName + "'.");
+                }
+            }
+        }
+    }
+
+    private List<ResourceRequirement> loadResourceRequirements(Connection connection, String serviceName)
+            throws SQLException {
+        List<ResourceRequirement> requirements = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT resource_type, quantity
+                FROM service_resource_requirement
+                WHERE service_name = ?
+                ORDER BY resource_type
+                """)) {
+            statement.setString(1, serviceName);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    requirements.add(new ResourceRequirement(rows.getString("resource_type"),
+                            rows.getInt("quantity")));
+                }
+            }
+        }
+        return requirements;
+    }
+
+    private boolean hasValidResourceAllocations(Connection connection, Appointment appointment,
+            List<ResourceRequirement> requirements) throws SQLException {
+        Map<String, Integer> expected = new TreeMap<>();
+        for (ResourceRequirement requirement : requirements) {
+            expected.put(requirement.resourceType(), requirement.quantity());
+        }
+        Map<String, Integer> existing = new TreeMap<>();
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT r.resource_type, COUNT(*) AS quantity
+                FROM resource_allocation allocation
+                JOIN resource r ON r.resource_id = allocation.resource_id
+                WHERE allocation.appointment_id = ?
+                GROUP BY r.resource_type
+                """)) {
+            statement.setString(1, appointment.appointmentId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) existing.put(rows.getString("resource_type"), rows.getInt("quantity"));
+            }
+        }
+        if (!expected.equals(existing)) return false;
+
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT 1
+                FROM resource_allocation own_allocation
+                JOIN resource_allocation other_allocation
+                    ON other_allocation.resource_id = own_allocation.resource_id
+                JOIN appointment other_appointment
+                    ON other_appointment.appointment_id = other_allocation.appointment_id
+                WHERE own_allocation.appointment_id = ?
+                  AND other_allocation.appointment_id <> ?
+                  AND other_appointment.status = 'confirmed'
+                  AND other_appointment.requested_start < ?
+                  AND ? < other_appointment.requested_end
+                LIMIT 1
+                """)) {
+            statement.setString(1, appointment.appointmentId);
+            statement.setString(2, appointment.appointmentId);
+            statement.setString(3, formatTime(appointment.requestedEnd));
+            statement.setString(4, formatTime(appointment.requestedStart));
+            try (ResultSet rows = statement.executeQuery()) {
+                return !rows.next();
+            }
+        }
+    }
+
+    private void deleteResourceAllocations(Connection connection, String appointmentId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "DELETE FROM resource_allocation WHERE appointment_id = ?")) {
+            statement.setString(1, appointmentId);
+            statement.executeUpdate();
         }
     }
 

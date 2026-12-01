@@ -89,11 +89,65 @@ public class Database {
                             CHECK (status <> 'confirmed' OR (slot_id IS NOT NULL AND booked_at IS NOT NULL))
                         )
                         """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS resource_type (
+                            resource_type TEXT PRIMARY KEY NOT NULL CHECK (trim(resource_type) <> ''),
+                            display_name TEXT NOT NULL CHECK (trim(display_name) <> ''),
+                            is_role INTEGER NOT NULL CHECK (is_role IN (0, 1))
+                        )
+                        """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS resource (
+                            resource_id TEXT PRIMARY KEY NOT NULL CHECK (trim(resource_id) <> ''),
+                            resource_type TEXT NOT NULL REFERENCES resource_type(resource_type),
+                            display_name TEXT NOT NULL CHECK (trim(display_name) <> ''),
+                            UNIQUE (resource_type, display_name)
+                        )
+                        """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS service_resource_requirement (
+                            service_name TEXT NOT NULL COLLATE NOCASE CHECK (trim(service_name) <> ''),
+                            resource_type TEXT NOT NULL REFERENCES resource_type(resource_type),
+                            quantity INTEGER NOT NULL CHECK (quantity > 0),
+                            PRIMARY KEY (service_name, resource_type)
+                        )
+                        """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS resource_allocation (
+                            appointment_id TEXT NOT NULL
+                                REFERENCES appointment(appointment_id) ON DELETE CASCADE,
+                            resource_id TEXT NOT NULL REFERENCES resource(resource_id),
+                            PRIMARY KEY (appointment_id, resource_id)
+                        )
+                        """);
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS appointment_user ON appointment(user_id)");
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS appointment_schedule ON appointment(professional_id)");
                 statement.executeUpdate("""
                         CREATE UNIQUE INDEX IF NOT EXISTS appointment_reserved_slot
                         ON appointment(slot_id) WHERE slot_id IS NOT NULL
+                        """);
+                statement.executeUpdate("CREATE INDEX IF NOT EXISTS resource_allocation_resource ON resource_allocation(resource_id)");
+                statement.executeUpdate("""
+                        INSERT OR IGNORE INTO resource_type (resource_type, display_name, is_role) VALUES
+                            ('exam_room', 'Examination room', 0),
+                            ('ultrasound_machine', 'Ultrasound machine', 0),
+                            ('nurse_role', 'Nurse role', 1)
+                        """);
+                statement.executeUpdate("""
+                        INSERT OR IGNORE INTO resource (resource_id, resource_type, display_name) VALUES
+                            ('exam-room-1', 'exam_room', 'Examination room 1'),
+                            ('exam-room-2', 'exam_room', 'Examination room 2'),
+                            ('ultrasound-machine-1', 'ultrasound_machine', 'Ultrasound machine 1'),
+                            ('nurse-role-1', 'nurse_role', 'Nurse role capacity 1'),
+                            ('nurse-role-2', 'nurse_role', 'Nurse role capacity 2')
+                        """);
+                statement.executeUpdate("""
+                        INSERT OR IGNORE INTO service_resource_requirement (service_name, resource_type, quantity) VALUES
+                            ('routine exam', 'exam_room', 1),
+                            ('routine exam', 'nurse_role', 1),
+                            ('ultrasound', 'exam_room', 1),
+                            ('ultrasound', 'ultrasound_machine', 1),
+                            ('ultrasound', 'nurse_role', 1)
                         """);
                 statement.executeUpdate("""
                         CREATE TRIGGER IF NOT EXISTS appointment_no_overlap_insert
@@ -120,6 +174,48 @@ public class Database {
                                   AND a.appointment_id <> OLD.appointment_id AND a.slot_id IS NOT NULL
                                   AND a.requested_start < NEW.requested_end
                                   AND NEW.requested_start < a.requested_end
+                            );
+                        END
+                        """);
+                statement.executeUpdate("""
+                        CREATE TRIGGER IF NOT EXISTS resource_allocation_no_overlap_insert
+                        BEFORE INSERT ON resource_allocation
+                        BEGIN
+                            SELECT RAISE(ABORT, 'Resource is already allocated during this period.')
+                            WHERE EXISTS (
+                                SELECT 1
+                                FROM appointment current_appointment
+                                JOIN resource_allocation existing_allocation
+                                    ON existing_allocation.resource_id = NEW.resource_id
+                                JOIN appointment existing_appointment
+                                    ON existing_appointment.appointment_id = existing_allocation.appointment_id
+                                WHERE current_appointment.appointment_id = NEW.appointment_id
+                                  AND current_appointment.status = 'confirmed'
+                                  AND existing_appointment.status = 'confirmed'
+                                  AND existing_appointment.appointment_id <> current_appointment.appointment_id
+                                  AND existing_appointment.requested_start < current_appointment.requested_end
+                                  AND current_appointment.requested_start < existing_appointment.requested_end
+                            );
+                        END
+                        """);
+                statement.executeUpdate("""
+                        CREATE TRIGGER IF NOT EXISTS resource_allocation_no_overlap_update
+                        BEFORE UPDATE OF appointment_id, resource_id ON resource_allocation
+                        BEGIN
+                            SELECT RAISE(ABORT, 'Resource is already allocated during this period.')
+                            WHERE EXISTS (
+                                SELECT 1
+                                FROM appointment current_appointment
+                                JOIN resource_allocation existing_allocation
+                                    ON existing_allocation.resource_id = NEW.resource_id
+                                JOIN appointment existing_appointment
+                                    ON existing_appointment.appointment_id = existing_allocation.appointment_id
+                                WHERE current_appointment.appointment_id = NEW.appointment_id
+                                  AND current_appointment.status = 'confirmed'
+                                  AND existing_appointment.status = 'confirmed'
+                                  AND existing_appointment.appointment_id <> current_appointment.appointment_id
+                                  AND existing_appointment.requested_start < current_appointment.requested_end
+                                  AND current_appointment.requested_start < existing_appointment.requested_end
                             );
                         END
                         """);
