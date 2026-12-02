@@ -115,12 +115,14 @@ public class ScheduleRepository {
         try (Connection connection = database.connect(); PreparedStatement statement = connection.prepareStatement("""
                 UPDATE appointment SET status = 'completed', additional_notes = ?
                 WHERE appointment_id = ? AND professional_id = ? AND status = 'confirmed'
+                  AND NOT EXISTS (SELECT 1 FROM consultation
+                      WHERE consultation.appointment_id = appointment.appointment_id AND status = 'InProgress')
                 """)) {
             statement.setString(1, additionalNotes);
             statement.setString(2, appointmentId);
             statement.setString(3, professionalId);
             if (statement.executeUpdate() != 1) {
-                throw new SQLException("Only confirmed appointments assigned to this professional can be completed.");
+                throw new SQLException("Only confirmed appointments assigned to this professional without an open consultation can be completed.");
             }
         }
     }

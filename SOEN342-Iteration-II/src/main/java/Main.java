@@ -10,6 +10,7 @@ public class Main {
         Database database = new Database(Paths.get(System.getProperty("ats.database", "appointments.db")));
         ScheduleRepository repository = new ScheduleRepository(database);
         UserRepository userRepository = new UserRepository(database);
+        ConsultationRepository consultationRepository = new ConsultationRepository(database);
         Map<String, Schedule> schedules;
         Map<String, User> users;
         try {
@@ -40,6 +41,7 @@ public class Main {
                             if (userId.isEmpty()) {
                                 throw new IllegalArgumentException("User ID is required.");
                             }
+                            users = userRepository.loadAll();
                             currentUser = users.get(userId);
                             if (currentUser == null) {
                                 System.out.println("User ID not found. Please sign up first.");
@@ -91,6 +93,7 @@ public class Main {
             System.out.println("6. Book appointment");
             System.out.println("7. LogOut");
             System.out.println("8. Appointment notes/finalization");
+            System.out.println("9. Conduct consultation");
             System.out.println("0. Exit");
             System.out.print("Choice: ");
             String choice = kb.nextLine().trim();
@@ -263,23 +266,12 @@ public class Main {
                             throw new IllegalArgumentException("Only confirmed appointments can be completed.");
                         }
 
-                        System.out.println("Enter notes. Finish with a line containing only .; enter . immediately to clear notes.");
-                        List<String> noteLines = new ArrayList<>();
-                        boolean finished = false;
-                        while (kb.hasNextLine()) {
-                            String line = kb.nextLine();
-                            if (line.equals(".")) {
-                                finished = true;
-                                break;
-                            }
-                            noteLines.add(line);
-                        }
-                        if (!finished) {
+                        String additionalNotes = readAdditionalNotes(kb);
+                        if (additionalNotes == null) {
                             System.out.println("Notes not saved.");
                             running = false;
                             break;
                         }
-                        String additionalNotes = String.join("\n", noteLines);
                         if (finalizeAppointment) {
                             repository.completeAppointment(currentUser.getUserId(), notesAppointmentId, additionalNotes);
                             notesAppointment.complete(additionalNotes);
@@ -291,8 +283,12 @@ public class Main {
                         }
                         break;
                     }
+                    case "9":
+                        running = conductConsultation(kb, consultationRepository, currentUser.getUserId());
+                        schedules = repository.loadAll();
+                        break;
                     default:
-                        System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, 7, or 8.");
+                        System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, 7, 8, or 9.");
                 }
             } catch (SQLException e) {
                 System.out.println("Database error: " + e.getMessage());
@@ -313,5 +309,112 @@ public class Main {
             }
         }
         kb.close();
+    }
+
+    private static String readAdditionalNotes(Scanner kb) {
+        System.out.println("Enter notes. Finish with a line containing only .; enter . immediately to clear notes.");
+        List<String> lines = new ArrayList<>();
+        while (kb.hasNextLine()) {
+            String line = kb.nextLine();
+            if (line.equals(".")) return String.join("\n", lines);
+            lines.add(line);
+        }
+        return null;
+    }
+
+    private static boolean conductConsultation(Scanner kb, ConsultationRepository repository, String professionalId)
+            throws SQLException {
+        while (true) {
+            System.out.println("\n1. View appointment and consultations");
+            System.out.println("2. Start consultation");
+            System.out.println("3. Record clinical details");
+            System.out.println("4. Request follow-up");
+            System.out.println("5. Complete consultation");
+            System.out.println("0. Return");
+            System.out.print("Choice: ");
+            if (!kb.hasNextLine()) return false;
+            String action = kb.nextLine().trim();
+            if (action.equals("0")) return true;
+            try {
+                switch (action) {
+                    case "1": {
+                        System.out.print("Appointment ID: ");
+                        String appointmentId = kb.nextLine().trim();
+                        Appointment appointment = repository.getAppointment(appointmentId, professionalId);
+                        System.out.println("Appointment: " + appointment.appointmentId + "; booking user: " + appointment.userId);
+                        System.out.println("Service: " + appointment.serviceName + "; status: " + appointment.getStatus());
+                        System.out.println(appointment.requestedStart + " to " + appointment.requestedEnd);
+                        System.out.println("Additional notes: " + Objects.toString(appointment.getAdditionalNotes(), ""));
+                        for (Consultation consultation : repository.findByAppointment(appointmentId, professionalId)) {
+                            System.out.println("Consultation: " + consultation.getConsultationId() + "; status: " + consultation.getStatus());
+                            System.out.println("Started: " + consultation.getStartedAt() + "; ended: " + consultation.getEndedAt());
+                            ClinicalRecord record = consultation.getClinicalRecord();
+                            System.out.println("Observations: " + Objects.toString(record.getObservations(), ""));
+                            System.out.println("Diagnoses: " + Objects.toString(record.getDiagnoses(), ""));
+                            System.out.println("Treatment recommendations: " + Objects.toString(record.getTreatmentRecommendations(), ""));
+                            System.out.println("Follow-up requirements: " + Objects.toString(record.getFollowUpRequirements(), ""));
+                            for (FollowUpRequest request : consultation.getFollowUpRequests()) {
+                                System.out.println("Follow-up " + request.getFollowUpRef() + ": " + request.getDetails());
+                            }
+                        }
+                        break;
+                    }
+                    case "2": {
+                        System.out.print("Appointment ID: ");
+                        Consultation consultation = repository.startConsultation(kb.nextLine().trim(), professionalId);
+                        System.out.println("Consultation started: " + consultation.getConsultationId());
+                        break;
+                    }
+                    case "3": {
+                        System.out.print("Consultation ID: ");
+                        String consultationId = kb.nextLine().trim();
+                        Consultation consultation = repository.getConsultation(consultationId, professionalId);
+                        if (!consultation.canEdit(professionalId)) throw new IllegalArgumentException("Consultation is not open.");
+                        System.out.print("Observations: ");
+                        String observations = kb.nextLine();
+                        System.out.print("Diagnoses: ");
+                        String diagnoses = kb.nextLine();
+                        System.out.print("Treatment recommendations: ");
+                        String recommendations = kb.nextLine();
+                        System.out.print("Follow-up requirements: ");
+                        String followUp = kb.nextLine();
+                        repository.recordClinicalDetails(consultationId, professionalId, observations, diagnoses, recommendations, followUp);
+                        System.out.println("Clinical information saved.");
+                        break;
+                    }
+                    case "4": {
+                        System.out.print("Consultation ID: ");
+                        String consultationId = kb.nextLine().trim();
+                        System.out.print("Follow-up details: ");
+                        String reference = repository.requestFollowUp(consultationId, professionalId, kb.nextLine());
+                        System.out.println("Follow-up request saved: " + reference);
+                        break;
+                    }
+                    case "5": {
+                        System.out.print("Consultation ID: ");
+                        String consultationId = kb.nextLine().trim();
+                        Consultation consultation = repository.getConsultation(consultationId, professionalId);
+                        if (!consultation.canEdit(professionalId) || !consultation.hasSavedClinicalInformation()) {
+                            throw new IllegalArgumentException("Only an open consultation with saved clinical information can be completed.");
+                        }
+                        String notes = readAdditionalNotes(kb);
+                        if (notes == null) {
+                            System.out.println("Consultation not completed.");
+                            return false;
+                        }
+                        repository.completeConsultation(consultationId, professionalId, notes);
+                        System.out.println("Consultation and appointment completed; notes saved.");
+                        break;
+                    }
+                    default:
+                        System.out.println("Choose 0, 1, 2, 3, 4, or 5.");
+                }
+            } catch (IllegalArgumentException e) {
+                System.out.println("Invalid input: " + e.getMessage());
+            } catch (NoSuchElementException e) {
+                System.out.println("Consultation changes not saved.");
+                return false;
+            }
+        }
     }
 }

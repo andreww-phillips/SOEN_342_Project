@@ -156,6 +156,53 @@ public class Database {
                         )
                         """);
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS appointment_user ON appointment(user_id)");
+                statement.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS appointment_owner ON appointment(appointment_id, professional_id)");
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS consultation (
+                            consultation_id TEXT PRIMARY KEY NOT NULL CHECK (trim(consultation_id) <> ''),
+                            appointment_id TEXT NOT NULL,
+                            professional_id TEXT NOT NULL,
+                            status TEXT NOT NULL CHECK (status IN ('InProgress', 'Completed')),
+                            started_at TEXT NOT NULL,
+                            ended_at TEXT,
+                            FOREIGN KEY (appointment_id, professional_id)
+                                REFERENCES appointment(appointment_id, professional_id) ON DELETE RESTRICT,
+                            CHECK ((status = 'InProgress' AND ended_at IS NULL)
+                                OR (status = 'Completed' AND ended_at IS NOT NULL)),
+                            CHECK (ended_at IS NULL OR started_at <= ended_at)
+                        )
+                        """);
+                statement.executeUpdate("""
+                        CREATE UNIQUE INDEX IF NOT EXISTS consultation_in_progress
+                        ON consultation(appointment_id) WHERE status = 'InProgress'
+                        """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS clinical_record (
+                            consultation_id TEXT PRIMARY KEY NOT NULL
+                                REFERENCES consultation(consultation_id) ON DELETE CASCADE,
+                            observations TEXT,
+                            diagnoses TEXT,
+                            treatment_recommendations TEXT,
+                            follow_up_requirements TEXT
+                        )
+                        """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS follow_up_request (
+                            follow_up_ref TEXT PRIMARY KEY NOT NULL CHECK (trim(follow_up_ref) <> ''),
+                            consultation_id TEXT NOT NULL REFERENCES consultation(consultation_id) ON DELETE CASCADE,
+                            details TEXT NOT NULL CHECK (trim(details) <> ''),
+                            requested_at TEXT NOT NULL
+                        )
+                        """);
+                statement.executeUpdate("""
+                        CREATE TRIGGER IF NOT EXISTS appointment_open_consultation
+                        BEFORE UPDATE OF status ON appointment WHEN NEW.status = 'completed'
+                        BEGIN
+                            SELECT RAISE(ABORT, 'Complete the open consultation before finalizing this appointment.')
+                            WHERE EXISTS (SELECT 1 FROM consultation
+                                WHERE appointment_id = OLD.appointment_id AND status = 'InProgress');
+                        END
+                        """);
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS appointment_schedule ON appointment(professional_id)");
                 statement.executeUpdate("""
                         CREATE UNIQUE INDEX IF NOT EXISTS appointment_reserved_slot
