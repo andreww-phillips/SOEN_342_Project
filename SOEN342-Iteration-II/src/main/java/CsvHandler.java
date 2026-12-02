@@ -142,6 +142,9 @@ public class CsvHandler {
                     r.slot().getStart().toLocalTime().toString(),
                     r.slot().getEnd().toLocalTime().toString()));
         }
+        // Create any missing parent folders so the export can go to a new location
+        Path parent = file.toAbsolutePath().getParent();
+        if (parent != null) Files.createDirectories(parent);
         Files.write(file, lines, StandardCharsets.UTF_8);
         return rows.size();
     }
