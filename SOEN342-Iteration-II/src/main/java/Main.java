@@ -10,6 +10,8 @@ public class Main {
         Database database = new Database(Paths.get(System.getProperty("ats.database", "appointments.db")));
         ScheduleRepository repository = new ScheduleRepository(database);
         UserRepository userRepository = new UserRepository(database);
+        ReferralRepository referralRepository = new ReferralRepository(database);
+        ReferralController referralController = new ReferralController(referralRepository);
         Map<String, Schedule> schedules;
         Map<String, User> users;
         try {
@@ -90,6 +92,7 @@ public class Main {
             System.out.println("5. Export to CSV");
             System.out.println("6. Book appointment");
             System.out.println("7. LogOut");
+            System.out.println("8. Create referral");
             System.out.println("0. Exit");
             System.out.print("Choice: ");
             String choice = kb.nextLine().trim();
@@ -214,14 +217,18 @@ public class Main {
                         LocalDateTime requestedStart = LocalDateTime.parse(kb.nextLine().trim());
                         System.out.print("Requested End (yyyy-MM-ddTHH:mm): ");
                         LocalDateTime requestedEnd = LocalDateTime.parse(kb.nextLine().trim());
+                        System.out.print("Referral ID (leave blank if none): ");
+                        String referralId = kb.nextLine().trim();
 
                         String userId = currentUser.getUserId();
+                        referralController.checkReferralForBooking(schedules, referralId, userId, serviceName);
                         Appointment request = selectedSchedule.requestAppointment(
                                 appointmentId, userId, serviceName, requestedStart, requestedEnd);
                         selectedSchedule.updateSchedule(appointmentId, requestedStart, requestedEnd);
                         selectedSchedule.bookAppointment(appointmentId, userId, request.getStatus(),
                                 serviceName, requestedStart, requestedEnd);
                         Set<String> waitlistedAppointmentIds = repository.save(selectedSchedule);
+                        referralController.linkToAppointment(appointmentId, referralId);
                         if (waitlistedAppointmentIds.contains(appointmentId)) {
                             schedules = repository.loadAll();
                             System.out.println("Required resources were unavailable. Appointment added to the waitlist.");
@@ -233,8 +240,39 @@ public class Main {
                         System.out.println("Logged out.");
                         currentUser = null;
                         break;
+                    case "8":
+                        System.out.print("Patient ID: ");
+                        String patientId = kb.nextLine().trim();
+                        String referrerId = currentUser.getUserId();
+                        String externalName = null;
+                        if (!schedules.containsKey(referrerId)) {
+                            System.out.print("Referring professional ID (leave blank for an external physician): ");
+                            referrerId = kb.nextLine().trim();
+                            if (referrerId.isEmpty()) {
+                                System.out.print("External physician name: ");
+                                externalName = kb.nextLine().trim();
+                            }
+                        }
+                        System.out.println("Receiving professionals and their specialties:");
+                        for (Schedule s : schedules.values()) {
+                            HealthcareProfessional p = s.getProfessional();
+                            System.out.println("  " + p.getProfessionalId() + ": " + p.getName() + " "
+                                    + p.getSpecialties().stream().map(Specialty::getName).toList());
+                        }
+                        System.out.print("Requested specialty (leave blank if none): ");
+                        String specialty = kb.nextLine().trim();
+                        System.out.print("Requested professional ID (leave blank if none): ");
+                        String requestedId = kb.nextLine().trim();
+                        System.out.print("Clinical reason (confidential): ");
+                        String reason = kb.nextLine().trim();
+                        System.out.print("Priority " + Referral.PRIORITIES + ": ");
+                        Referral referral = referralController.createReferral(schedules, users, patientId,
+                                referrerId, externalName, specialty, requestedId, reason, kb.nextLine().trim());
+                        System.out.println("Referral " + referral.getReferralId() + " created ("
+                                + referral.getReferralType() + ").");
+                        break;
                     default:
-                        System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, or 7.");
+                        System.out.println("Choose a number from 0 to 8.");
                 }
             } catch (SQLException e) {
                 System.out.println("Database error: " + e.getMessage());
