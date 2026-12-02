@@ -20,16 +20,36 @@ mkdir -p lib out
 curl -fL \
   -o lib/sqlite-jdbc-3.51.1.0.jar \
   https://repo.maven.apache.org/maven2/org/xerial/sqlite-jdbc/3.51.1.0/sqlite-jdbc-3.51.1.0.jar
+
+curl -fL \
+  -o lib/ical4j-4.2.5.jar \
+  https://repo.maven.apache.org/maven2/org/mnode/ical4j/ical4j/4.2.5/ical4j-4.2.5.jar
+
+curl -fL \
+  -o lib/slf4j-api-2.0.12.jar \
+  https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.12/slf4j-api-2.0.12.jar
+
+curl -fL \
+  -o lib/commons-codec-1.17.0.jar \
+  https://repo.maven.apache.org/maven2/commons-codec/commons-codec/1.17.0/commons-codec-1.17.0.jar
+
+curl -fL \
+  -o lib/commons-lang3-3.18.0.jar \
+  https://repo.maven.apache.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar
+
+curl -fL \
+  -o lib/threeten-extra-1.8.0.jar \
+  https://repo.maven.apache.org/maven2/org/threeten/threeten-extra/1.8.0/threeten-extra-1.8.0.jar
 ```
 
-Each teammate must download the JDBC driver locally.
+Each teammate must download these libraries locally. JAR files are excluded from Git.
 
 ### Compile and run
 
 Run from `SOEN342-Iteration-II`:
 
 ```bash
-javac --release 17 -d out src/main/java/*.java
+javac --release 17 -cp "lib/*" -d out src/main/java/*.java
 java -cp "out:lib/*" Main
 ```
 

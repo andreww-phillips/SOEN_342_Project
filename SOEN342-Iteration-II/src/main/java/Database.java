@@ -155,6 +155,30 @@ public class Database {
                             CHECK (preferred_start < preferred_end)
                         )
                         """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS referral (
+                            referral_id TEXT PRIMARY KEY NOT NULL CHECK (trim(referral_id) <> ''),
+                            patient_id TEXT NOT NULL REFERENCES app_user(user_id),
+                            internal_referrer_id TEXT REFERENCES healthcare_professional(professional_id),
+                            external_referrer_name TEXT,
+                            requested_specialty_id TEXT REFERENCES specialty(specialty_id),
+                            requested_professional_id TEXT REFERENCES healthcare_professional(professional_id),
+                            clinical_reason TEXT NOT NULL CHECK (trim(clinical_reason) <> ''),
+                            priority TEXT NOT NULL CHECK (priority IN ('urgent', 'high', 'normal', 'low')),
+                            status TEXT NOT NULL CHECK (trim(status) <> ''),
+                            created_at TEXT NOT NULL,
+                            CHECK ((internal_referrer_id IS NOT NULL)
+                                   <> (external_referrer_name IS NOT NULL AND trim(external_referrer_name) <> '')),
+                            CHECK (requested_specialty_id IS NOT NULL OR requested_professional_id IS NOT NULL)
+                        )
+                        """);
+                statement.executeUpdate("""
+                        CREATE TABLE IF NOT EXISTS appointment_referral (
+                            appointment_id TEXT PRIMARY KEY NOT NULL
+                                REFERENCES appointment(appointment_id) ON DELETE CASCADE,
+                            referral_id TEXT NOT NULL REFERENCES referral(referral_id)
+                        )
+                        """);
                 statement.executeUpdate("CREATE INDEX IF NOT EXISTS appointment_user ON appointment(user_id)");
                 statement.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS appointment_owner ON appointment(appointment_id, professional_id)");
                 statement.executeUpdate("""
@@ -226,7 +250,8 @@ public class Database {
                 statement.executeUpdate("""
                         INSERT OR IGNORE INTO medical_service (name, fee, required_referral) VALUES
                             ('routine exam', NULL, NULL),
-                            ('ultrasound', NULL, NULL)
+                            ('ultrasound', NULL, NULL),
+                            ('specialist consultation', NULL, 1)
                         """);
                 statement.executeUpdate("""
                         INSERT OR IGNORE INTO service_resource_requirement (service_name, resource_type, quantity) VALUES
@@ -234,7 +259,8 @@ public class Database {
                             ('routine exam', 'nurse_role', 1),
                             ('ultrasound', 'exam_room', 1),
                             ('ultrasound', 'ultrasound_machine', 1),
-                            ('ultrasound', 'nurse_role', 1)
+                            ('ultrasound', 'nurse_role', 1),
+                            ('specialist consultation', 'exam_room', 1)
                         """);
                 statement.executeUpdate("""
                         CREATE TRIGGER IF NOT EXISTS appointment_no_overlap_insert

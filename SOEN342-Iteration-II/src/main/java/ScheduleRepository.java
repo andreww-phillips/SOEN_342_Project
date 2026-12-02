@@ -495,9 +495,15 @@ public class ScheduleRepository {
             statement.setString(1, appointment.appointmentId);
             statement.executeUpdate();
         }
-        WaitingListEntry entry = new WaitingListEntry(
-                appointment.appointmentId, appointment.appointmentId, appointment.userId, professionalId,
-                appointment.serviceName, "normal", appointment.requestedStart, appointment.requestedEnd, "waiting");
+        // prevent the patient's priority from being reset on load
+        WaitingListEntry existing = appointment.getWaitingListEntry();
+        WaitingListEntry entry = existing != null
+                ? new WaitingListEntry(existing.getEntryId(), appointment.appointmentId, appointment.userId,
+                        professionalId, appointment.serviceName, existing.getPriority(),
+                        existing.getPreferredStartDate(), existing.getPreferredEndDate(), "waiting")
+                : new WaitingListEntry(appointment.appointmentId, appointment.appointmentId, appointment.userId,
+                        professionalId, appointment.serviceName, "normal",
+                        appointment.requestedStart, appointment.requestedEnd, "waiting");
         try (PreparedStatement statement = connection.prepareStatement("""
                 INSERT INTO waiting_list_entry (entry_id, appointment_id, patient_id, preferred_professional_id,
                     service_name, priority, preferred_start, preferred_end, status)

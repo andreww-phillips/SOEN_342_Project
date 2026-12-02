@@ -11,6 +11,10 @@ public class Main {
         ScheduleRepository repository = new ScheduleRepository(database);
         UserRepository userRepository = new UserRepository(database);
         ConsultationRepository consultationRepository = new ConsultationRepository(database);
+        ReferralRepository referralRepository = new ReferralRepository(database);
+        ReferralController referralController = new ReferralController(referralRepository);
+        CalendarExportController calendarExportController =
+                new CalendarExportController(new CalendarGateway(), referralRepository);
         Map<String, Schedule> schedules;
         Map<String, User> users;
         try {
@@ -87,13 +91,15 @@ public class Main {
 
             System.out.println("\n1. Add/select professional");
             System.out.println("2. Make availability");
-            System.out.println("3. View all availability");
+            System.out.println("3. View all availabilities");
             System.out.println("4. Import from CSV");
             System.out.println("5. Export to CSV");
             System.out.println("6. Book appointment");
             System.out.println("7. LogOut");
             System.out.println("8. Appointment notes/finalization");
             System.out.println("9. Conduct consultation");
+            System.out.println("10. Create referral");
+            System.out.println("11. Export appointments to iCalendar (.ics)");
             System.out.println("0. Exit");
             System.out.print("Choice: ");
             String choice = kb.nextLine().trim();
@@ -218,14 +224,18 @@ public class Main {
                         LocalDateTime requestedStart = LocalDateTime.parse(kb.nextLine().trim());
                         System.out.print("Requested End (yyyy-MM-ddTHH:mm): ");
                         LocalDateTime requestedEnd = LocalDateTime.parse(kb.nextLine().trim());
+                        System.out.print("Referral ID (leave blank if none): ");
+                        String referralId = kb.nextLine().trim();
 
                         String userId = currentUser.getUserId();
+                        referralController.checkReferralForBooking(schedules, referralId, userId, serviceName);
                         Appointment request = selectedSchedule.requestAppointment(
                                 appointmentId, userId, serviceName, requestedStart, requestedEnd);
                         selectedSchedule.updateSchedule(appointmentId, requestedStart, requestedEnd);
                         selectedSchedule.bookAppointment(appointmentId, userId, request.getStatus(),
                                 serviceName, requestedStart, requestedEnd);
                         Set<String> waitlistedAppointmentIds = repository.save(selectedSchedule);
+                        referralController.linkToAppointment(appointmentId, referralId);
                         if (waitlistedAppointmentIds.contains(appointmentId)) {
                             schedules = repository.loadAll();
                             System.out.println("Required resources were unavailable. Appointment added to the waitlist.");
@@ -287,8 +297,67 @@ public class Main {
                         running = conductConsultation(kb, consultationRepository, currentUser.getUserId());
                         schedules = repository.loadAll();
                         break;
+                    case "10":
+                        System.out.print("Patient ID: ");
+                        String patientId = kb.nextLine().trim();
+                        String referrerId = currentUser.getUserId();
+                        String externalName = null;
+                        if (!schedules.containsKey(referrerId)) {
+                            System.out.print("Referring professional ID (leave blank for an external physician): ");
+                            referrerId = kb.nextLine().trim();
+                            if (referrerId.isEmpty()) {
+                                System.out.print("External physician name: ");
+                                externalName = kb.nextLine().trim();
+                            }
+                        }
+                        System.out.println("Receiving professionals and their specialties:");
+                        for (Schedule s : schedules.values()) {
+                            HealthcareProfessional p = s.getProfessional();
+                            System.out.println("  " + p.getProfessionalId() + ": " + p.getName() + " "
+                                    + p.getSpecialties().stream().map(Specialty::getName).toList());
+                        }
+                        System.out.print("Requested specialty (leave blank if none): ");
+                        String specialty = kb.nextLine().trim();
+                        System.out.print("Requested professional ID (leave blank if none): ");
+                        String requestedId = kb.nextLine().trim();
+                        System.out.print("Clinical reason (confidential): ");
+                        String reason = kb.nextLine().trim();
+                        System.out.print("Priority " + Referral.PRIORITIES + ": ");
+                        Referral referral = referralController.createReferral(schedules, users, patientId,
+                                referrerId, externalName, specialty, requestedId, reason, kb.nextLine().trim());
+                        System.out.println("Referral " + referral.getReferralId() + " created ("
+                                + referral.getReferralType() + ").");
+                        break;
+                    case "11":
+                        System.out.print("Export by 1) professional, 2) patient, 3) referral type: ");
+                        CalendarExportController.Filter filter = switch (kb.nextLine().trim()) {
+                            case "1" -> CalendarExportController.Filter.PROFESSIONAL;
+                            case "2" -> CalendarExportController.Filter.PATIENT;
+                            case "3" -> CalendarExportController.Filter.REFERRAL_TYPE;
+                            default -> throw new IllegalArgumentException("Choose 1, 2, or 3.");
+                        };
+                        System.out.print("Professional ID / patient ID / referral type (e.g. Cardiology): ");
+                        String value = kb.nextLine().trim();
+                        System.out.print("Start date (yyyy-MM-dd, leave blank for today): ");
+                        String date = kb.nextLine().trim();
+                        System.out.print(".ics file to export to: ");
+                        String fileName = kb.nextLine().replace("\"", "").trim();
+                        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".ics")) fileName += ".ics";
+                        Path icsFile = Paths.get(fileName);
+                        if (Files.exists(icsFile)) {
+                            System.out.print("File exists. Overwrite? (y/n): ");
+                            if (!kb.nextLine().trim().equalsIgnoreCase("y")) {
+                                System.out.println("Export cancelled.");
+                                break;
+                            }
+                        }
+                        int exported = calendarExportController.exportAppointments(filter, value,
+                                date.isEmpty() ? null : LocalDate.parse(date), schedules, icsFile);
+                        System.out.println(exported == 0 ? "No booked appointments match; no file written."
+                                : "Exported " + exported + " appointment(s) to " + fileName);
+                        break;
                     default:
-                        System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, 7, 8, or 9.");
+                        System.out.println("Choose a number from 0 to 11.");
                 }
             } catch (SQLException e) {
                 System.out.println("Database error: " + e.getMessage());
