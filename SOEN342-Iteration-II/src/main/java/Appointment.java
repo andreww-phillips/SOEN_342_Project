@@ -1,4 +1,5 @@
 import java.time.LocalDateTime;
+import java.util.*;
 
 public class Appointment {
     String appointmentId;
@@ -11,6 +12,9 @@ public class Appointment {
     LocalDateTime arrivedAt;
     private boolean scheduleUpdated;
     private TimeSlot timeSlot;
+    private MedicalService medicalService;
+    private final Set<Resource> allocatedResources = new LinkedHashSet<>();
+    private WaitingListEntry waitingListEntry;
 
     public Appointment(String appointmentId,String userId, String status, String serviceName, LocalDateTime requestedStart, LocalDateTime requestedEnd) {
         this.appointmentId = appointmentId;
@@ -51,8 +55,38 @@ public class Appointment {
         this.timeSlot = timeSlot;
     }
 
+    void clearScheduleAllocation() {
+        if (timeSlot != null) timeSlot.setIsAvailable(true);
+        timeSlot = null;
+        scheduleUpdated = false;
+    }
+
     void markScheduleUpdated() {
         this.scheduleUpdated = true;
     }
 
+    public MedicalService getMedicalService() {
+        return medicalService;
+    }
+
+    void setMedicalService(MedicalService medicalService) {
+        this.medicalService = medicalService;
+    }
+
+    public Set<Resource> getAllocatedResources() {
+        return Collections.unmodifiableSet(allocatedResources);
+    }
+
+    void setAllocatedResources(Collection<Resource> resources) {
+        allocatedResources.clear();
+        allocatedResources.addAll(resources);
+    }
+
+    public WaitingListEntry getWaitingListEntry() {
+        return waitingListEntry;
+    }
+
+    void setWaitingListEntry(WaitingListEntry waitingListEntry) {
+        this.waitingListEntry = waitingListEntry;
+    }
 }
