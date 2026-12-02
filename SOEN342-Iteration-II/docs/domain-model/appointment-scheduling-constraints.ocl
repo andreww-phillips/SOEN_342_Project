@@ -1,19 +1,38 @@
--- UML must declare roles: scheduledWith, has (Schedule), contains, allocatedResources.
--- LocalDateTime.lessThanOrEqual is a query-only chronological comparison.
--- Cancellation must release allocatedResources.
+context Appointment
+inv StartBeforeEnd:
+    not self.requestedEnd.lessThanOrEqual(self.requestedStart)
+
+context Referral
+inv IdentifiesReferrer:
+    (self.healthcareProfessional->size() = 1) xor
+    (self.externalReferrer->size() = 1)
+
+context Referral
+inv IdentifiesRequestedSpecialtyOrProfessional:
+    (self.requestedSpecialty->size() = 1) or
+    (self.requestedProfessional->size() = 1)
 
 context Appointment
 inv BookedWithinAvailability:
     self.status = 'confirmed' implies
-        self.scheduledWith.has->exists(schedule |
-            schedule.contains->exists(slot |
+        (self.scheduledWith.has->size() = 1 and
+            self.scheduledWith.has.contains->exists(slot : TimeSlot |
                 slot.start.lessThanOrEqual(self.requestedStart) and
                 self.requestedEnd.lessThanOrEqual(slot.end)))
 
+context HealthcareProfessional
+inv NoProfessionalDoubleBooking:
+    self.appointment
+        ->select(a : Appointment |
+            a.status = 'confirmed' or a.status = 'completed')
+        ->forAll(a1, a2 : Appointment |
+            a1 <> a2 implies
+                (a1.requestedEnd.lessThanOrEqual(a2.requestedStart) or
+                 a2.requestedEnd.lessThanOrEqual(a1.requestedStart)))
+
 context Resource
 inv NoResourceDoubleBooking:
-    Appointment.allInstances()
-        ->select(a | a.allocatedResources->includes(self))
+    self.appointment
         ->forAll(a1, a2 : Appointment |
             a1 <> a2 implies
                 (a1.requestedEnd.lessThanOrEqual(a2.requestedStart) or
