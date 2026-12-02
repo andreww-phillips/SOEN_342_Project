@@ -12,6 +12,8 @@ public class Main {
         UserRepository userRepository = new UserRepository(database);
         ReferralRepository referralRepository = new ReferralRepository(database);
         ReferralController referralController = new ReferralController(referralRepository);
+        CalendarExportController calendarExportController =
+                new CalendarExportController(new CalendarGateway(), referralRepository);
         Map<String, Schedule> schedules;
         Map<String, User> users;
         try {
@@ -93,6 +95,7 @@ public class Main {
             System.out.println("6. Book appointment");
             System.out.println("7. LogOut");
             System.out.println("8. Create referral");
+            System.out.println("9. Export appointments to iCalendar (.ics)");
             System.out.println("0. Exit");
             System.out.print("Choice: ");
             String choice = kb.nextLine().trim();
@@ -271,8 +274,28 @@ public class Main {
                         System.out.println("Referral " + referral.getReferralId() + " created ("
                                 + referral.getReferralType() + ").");
                         break;
+                    case "9":
+                        System.out.print("Export by 1) professional, 2) patient, 3) referral type: ");
+                        CalendarExportController.Filter filter = switch (kb.nextLine().trim()) {
+                            case "1" -> CalendarExportController.Filter.PROFESSIONAL;
+                            case "2" -> CalendarExportController.Filter.PATIENT;
+                            case "3" -> CalendarExportController.Filter.REFERRAL_TYPE;
+                            default -> throw new IllegalArgumentException("Choose 1, 2, or 3.");
+                        };
+                        System.out.print("Professional ID / patient ID / referral type (e.g. Cardiology): ");
+                        String value = kb.nextLine().trim();
+                        System.out.print("Start date (yyyy-MM-dd, leave blank for today): ");
+                        String date = kb.nextLine().trim();
+                        System.out.print(".ics file to export to: ");
+                        String fileName = kb.nextLine().replace("\"", "").trim();
+                        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".ics")) fileName += ".ics";
+                        int exported = calendarExportController.exportAppointments(filter, value,
+                                date.isEmpty() ? null : LocalDate.parse(date), schedules, Paths.get(fileName));
+                        System.out.println(exported == 0 ? "No booked appointments match; no file written."
+                                : "Exported " + exported + " appointment(s) to " + fileName);
+                        break;
                     default:
-                        System.out.println("Choose a number from 0 to 8.");
+                        System.out.println("Choose a number from 0 to 9.");
                 }
             } catch (SQLException e) {
                 System.out.println("Database error: " + e.getMessage());
