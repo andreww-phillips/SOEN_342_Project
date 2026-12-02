@@ -221,8 +221,13 @@ public class Main {
                         selectedSchedule.updateSchedule(appointmentId, requestedStart, requestedEnd);
                         selectedSchedule.bookAppointment(appointmentId, userId, request.getStatus(),
                                 serviceName, requestedStart, requestedEnd);
-                        repository.save(selectedSchedule);
-                        System.out.println("Appointment booked successfully.");
+                        Set<String> waitlistedAppointmentIds = repository.save(selectedSchedule);
+                        if (waitlistedAppointmentIds.contains(appointmentId)) {
+                            schedules = repository.loadAll();
+                            System.out.println("Required resources were unavailable. Appointment added to the waitlist.");
+                        } else {
+                            System.out.println("Appointment booked successfully.");
+                        }
                         break;
                     case "7":
                         System.out.println("Logged out.");

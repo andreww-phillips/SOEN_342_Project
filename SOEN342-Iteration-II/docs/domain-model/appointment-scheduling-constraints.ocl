@@ -1,5 +1,5 @@
 -- UML must declare roles: scheduledWith, has (Schedule), contains, allocatedResources.
--- LocalDateTime requires a modeled chronological <= operation.
+-- LocalDateTime.lessThanOrEqual is a query-only chronological comparison.
 -- Cancellation must release allocatedResources.
 
 context Appointment
@@ -7,8 +7,8 @@ inv BookedWithinAvailability:
     self.status = 'confirmed' implies
         self.scheduledWith.has->exists(schedule |
             schedule.contains->exists(slot |
-                slot.start <= self.requestedStart and
-                self.requestedEnd <= slot.end))
+                slot.start.lessThanOrEqual(self.requestedStart) and
+                self.requestedEnd.lessThanOrEqual(slot.end)))
 
 context Resource
 inv NoResourceDoubleBooking:
@@ -16,5 +16,5 @@ inv NoResourceDoubleBooking:
         ->select(a | a.allocatedResources->includes(self))
         ->forAll(a1, a2 : Appointment |
             a1 <> a2 implies
-                (a1.requestedEnd <= a2.requestedStart or
-                 a2.requestedEnd <= a1.requestedStart))
+                (a1.requestedEnd.lessThanOrEqual(a2.requestedStart) or
+                 a2.requestedEnd.lessThanOrEqual(a1.requestedStart)))
