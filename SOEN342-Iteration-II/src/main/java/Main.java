@@ -90,6 +90,7 @@ public class Main {
             System.out.println("5. Export to CSV");
             System.out.println("6. Book appointment");
             System.out.println("7. LogOut");
+            System.out.println("8. Appointment notes/finalization");
             System.out.println("0. Exit");
             System.out.print("Choice: ");
             String choice = kb.nextLine().trim();
@@ -233,8 +234,65 @@ public class Main {
                         System.out.println("Logged out.");
                         currentUser = null;
                         break;
+                    case "8": {
+                        Schedule notesSchedule = schedules.get(currentUser.getUserId());
+                        if (notesSchedule == null) {
+                            throw new IllegalArgumentException("Only the assigned professional can access appointment notes.");
+                        }
+                        System.out.print("Appointment ID: ");
+                        String notesAppointmentId = kb.nextLine().trim();
+                        Appointment notesAppointment = null;
+                        for (Appointment appointment : notesSchedule.getAppointments()) {
+                            if (notesAppointmentId.equals(appointment.appointmentId)) {
+                                notesAppointment = appointment;
+                                break;
+                            }
+                        }
+                        if (notesAppointment == null) {
+                            throw new IllegalArgumentException("Appointment not found for this professional.");
+                        }
+                        String existingNotes = notesAppointment.getAdditionalNotes();
+                        System.out.println("Appointment status: " + notesAppointment.getStatus());
+                        System.out.println("Additional notes:");
+                        System.out.println(existingNotes == null || existingNotes.isEmpty() ? "No additional notes." : existingNotes);
+                        System.out.print("Update notes (y), finalize appointment (f), or return (n): ");
+                        String notesAction = kb.nextLine().trim();
+                        boolean finalizeAppointment = notesAction.equalsIgnoreCase("f");
+                        if (!finalizeAppointment && !notesAction.equalsIgnoreCase("y")) break;
+                        if (finalizeAppointment && !"confirmed".equals(notesAppointment.getStatus())) {
+                            throw new IllegalArgumentException("Only confirmed appointments can be completed.");
+                        }
+
+                        System.out.println("Enter notes. Finish with a line containing only .; enter . immediately to clear notes.");
+                        List<String> noteLines = new ArrayList<>();
+                        boolean finished = false;
+                        while (kb.hasNextLine()) {
+                            String line = kb.nextLine();
+                            if (line.equals(".")) {
+                                finished = true;
+                                break;
+                            }
+                            noteLines.add(line);
+                        }
+                        if (!finished) {
+                            System.out.println("Notes not saved.");
+                            running = false;
+                            break;
+                        }
+                        String additionalNotes = String.join("\n", noteLines);
+                        if (finalizeAppointment) {
+                            repository.completeAppointment(currentUser.getUserId(), notesAppointmentId, additionalNotes);
+                            notesAppointment.complete(additionalNotes);
+                            System.out.println("Appointment completed and notes saved.");
+                        } else {
+                            repository.saveAdditionalNotes(currentUser.getUserId(), notesAppointmentId, additionalNotes);
+                            notesAppointment.setAdditionalNotes(additionalNotes);
+                            System.out.println("Notes saved.");
+                        }
+                        break;
+                    }
                     default:
-                        System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, or 7.");
+                        System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, 7, or 8.");
                 }
             } catch (SQLException e) {
                 System.out.println("Database error: " + e.getMessage());

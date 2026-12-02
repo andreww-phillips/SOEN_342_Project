@@ -10,6 +10,7 @@ public class Appointment {
     LocalDateTime requestedEnd;
     LocalDateTime bookedAt;
     LocalDateTime arrivedAt;
+    private String additionalNotes;
     private boolean scheduleUpdated;
     private TimeSlot timeSlot;
     private MedicalService medicalService;
@@ -37,6 +38,22 @@ public class Appointment {
 
     public LocalDateTime getBookedAt() {
         return bookedAt;
+    }
+
+    public String getAdditionalNotes() {
+        return additionalNotes;
+    }
+
+    public void setAdditionalNotes(String additionalNotes) {
+        this.additionalNotes = additionalNotes;
+    }
+
+    public void complete(String additionalNotes) {
+        if (!"confirmed".equals(status)) {
+            throw new IllegalArgumentException("Only confirmed appointments can be completed.");
+        }
+        this.additionalNotes = additionalNotes;
+        status = "completed";
     }
 
     void setBookedAt(LocalDateTime bookedAt) {

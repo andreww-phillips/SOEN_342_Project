@@ -64,6 +64,7 @@ public class ScheduleRepository {
                             parseTime(rows.getString("requested_start")), parseTime(rows.getString("requested_end")));
                     appointment.bookedAt = parseTime(rows.getString("booked_at"));
                     appointment.arrivedAt = parseTime(rows.getString("arrived_at"));
+                    appointment.setAdditionalNotes(rows.getString("additional_notes"));
                     if (rows.getObject("slot_id") != null) {
                         TimeSlot slot = slots.get(rows.getLong("slot_id"));
                         appointment.setTimeSlot(slot);
@@ -92,6 +93,36 @@ public class ScheduleRepository {
 
     public Set<String> save(Schedule schedule) throws SQLException {
         return saveAll(List.of(schedule));
+    }
+
+    public void saveAdditionalNotes(String professionalId, String appointmentId, String additionalNotes)
+            throws SQLException {
+        try (Connection connection = database.connect(); PreparedStatement statement = connection.prepareStatement("""
+                UPDATE appointment SET additional_notes = ?
+                WHERE appointment_id = ? AND professional_id = ?
+                """)) {
+            statement.setString(1, additionalNotes);
+            statement.setString(2, appointmentId);
+            statement.setString(3, professionalId);
+            if (statement.executeUpdate() != 1) {
+                throw new SQLException("Appointment not found for this professional.");
+            }
+        }
+    }
+
+    public void completeAppointment(String professionalId, String appointmentId, String additionalNotes)
+            throws SQLException {
+        try (Connection connection = database.connect(); PreparedStatement statement = connection.prepareStatement("""
+                UPDATE appointment SET status = 'completed', additional_notes = ?
+                WHERE appointment_id = ? AND professional_id = ? AND status = 'confirmed'
+                """)) {
+            statement.setString(1, additionalNotes);
+            statement.setString(2, appointmentId);
+            statement.setString(3, professionalId);
+            if (statement.executeUpdate() != 1) {
+                throw new SQLException("Only confirmed appointments assigned to this professional can be completed.");
+            }
+        }
     }
 
     public Set<String> saveAll(Collection<Schedule> schedules) throws SQLException {
@@ -226,11 +257,12 @@ public class ScheduleRepository {
         }
         try (PreparedStatement statement = connection.prepareStatement("""
                 INSERT INTO appointment (appointment_id, professional_id, user_id, status, service_name,
-                    requested_start, requested_end, booked_at, arrived_at, slot_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    requested_start, requested_end, booked_at, arrived_at, slot_id, additional_notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(appointment_id) DO UPDATE SET status = excluded.status, service_name = excluded.service_name,
                     requested_start = excluded.requested_start, requested_end = excluded.requested_end,
-                    booked_at = excluded.booked_at, arrived_at = excluded.arrived_at, slot_id = excluded.slot_id
+                    booked_at = excluded.booked_at, arrived_at = excluded.arrived_at, slot_id = excluded.slot_id,
+                    additional_notes = excluded.additional_notes
                 WHERE appointment.professional_id = excluded.professional_id AND appointment.user_id = excluded.user_id
                 """)) {
             for (Appointment appointment : schedule.getAppointments()) {
@@ -252,6 +284,7 @@ public class ScheduleRepository {
                 statement.setString(9, formatTime(appointment.arrivedAt));
                 if (slotId == null) statement.setNull(10, Types.INTEGER);
                 else statement.setLong(10, slotId);
+                statement.setString(11, appointment.getAdditionalNotes());
                 if (statement.executeUpdate() != 1) throw new SQLException("Appointment ID belongs to another booking.");
                 if ("confirmed".equals(appointment.status)) {
                     if (saveResourceAllocations(connection, appointment)) {
@@ -270,6 +303,10 @@ public class ScheduleRepository {
     private boolean saveResourceAllocations(Connection connection, Appointment appointment) throws SQLException {
         MedicalService service = loadMedicalService(connection, appointment.serviceName);
         appointment.setMedicalService(service);
+        if ("completed".equals(appointment.status)) {
+            appointment.setAllocatedResources(loadAllocatedResources(connection, appointment.appointmentId));
+            return true;
+        }
         List<ResourceRequirement> requirements = new ArrayList<>();
         for (Map.Entry<Resource, Integer> requirement : service.getRequiredResources().entrySet()) {
             requirements.add(new ResourceRequirement(requirement.getKey(), requirement.getValue()));

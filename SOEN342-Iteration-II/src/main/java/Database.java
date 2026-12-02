@@ -83,12 +83,25 @@ public class Database {
                             booked_at TEXT,
                             arrived_at TEXT,
                             slot_id INTEGER,
+                            additional_notes TEXT,
                             FOREIGN KEY (slot_id, professional_id)
                                 REFERENCES time_slot(slot_id, professional_id) ON DELETE RESTRICT,
                             CHECK (requested_start < requested_end),
                             CHECK (status <> 'confirmed' OR (slot_id IS NOT NULL AND booked_at IS NOT NULL))
                         )
                         """);
+                boolean hasAdditionalNotes = false;
+                try (ResultSet columns = statement.executeQuery("PRAGMA table_info(appointment)")) {
+                    while (columns.next()) {
+                        if ("additional_notes".equals(columns.getString("name"))) {
+                            hasAdditionalNotes = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasAdditionalNotes) {
+                    statement.executeUpdate("ALTER TABLE appointment ADD COLUMN additional_notes TEXT");
+                }
                 statement.executeUpdate("""
                         CREATE TABLE IF NOT EXISTS medical_service (
                             name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE CHECK (trim(name) <> ''),
