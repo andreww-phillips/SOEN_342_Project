@@ -17,7 +17,6 @@ public class ReferralRepository {
                 INSERT INTO referral (referral_id, patient_id, internal_referrer_id, external_referrer_name,
                     requested_specialty_id, requested_professional_id, clinical_reason, priority, status, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(referral_id) DO UPDATE SET status = excluded.status
                 """)) {
             statement.setString(1, referral.getReferralId());
             statement.setString(2, referral.getPatientId());

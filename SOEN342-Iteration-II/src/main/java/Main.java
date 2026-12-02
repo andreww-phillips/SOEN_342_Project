@@ -89,7 +89,7 @@ public class Main {
 
             System.out.println("\n1. Add/select professional");
             System.out.println("2. Make availability");
-            System.out.println("3. View all availability");
+            System.out.println("3. View all availabilities");
             System.out.println("4. Import from CSV");
             System.out.println("5. Export to CSV");
             System.out.println("6. Book appointment");
@@ -289,8 +289,16 @@ public class Main {
                         System.out.print(".ics file to export to: ");
                         String fileName = kb.nextLine().replace("\"", "").trim();
                         if (!fileName.toLowerCase(Locale.ROOT).endsWith(".ics")) fileName += ".ics";
+                        Path icsFile = Paths.get(fileName);
+                        if (Files.exists(icsFile)) {
+                            System.out.print("File exists. Overwrite? (y/n): ");
+                            if (!kb.nextLine().trim().equalsIgnoreCase("y")) {
+                                System.out.println("Export cancelled.");
+                                break;
+                            }
+                        }
                         int exported = calendarExportController.exportAppointments(filter, value,
-                                date.isEmpty() ? null : LocalDate.parse(date), schedules, Paths.get(fileName));
+                                date.isEmpty() ? null : LocalDate.parse(date), schedules, icsFile);
                         System.out.println(exported == 0 ? "No booked appointments match; no file written."
                                 : "Exported " + exported + " appointment(s) to " + fileName);
                         break;

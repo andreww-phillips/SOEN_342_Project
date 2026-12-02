@@ -63,10 +63,6 @@ public class Referral {
         return requestedProfessional.getProfession();
     }
 
-    public String getReferrerName() {
-        return internalReferrer != null ? internalReferrer.getName() : externalReferrer.getName();
-    }
-
     public String getReferralId() {
         return referralId;
     }
