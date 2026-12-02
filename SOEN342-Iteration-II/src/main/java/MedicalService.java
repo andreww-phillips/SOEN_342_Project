@@ -3,7 +3,7 @@ import java.math.BigDecimal;
 public class MedicalService {
     String name;
     BigDecimal fee;
-    Boolean requiredReferral; 
+    Boolean requiredReferral;
 
     public MedicalService(String name, BigDecimal fee, Boolean requiredReferral) {
         this.name = name;

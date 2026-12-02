@@ -10,6 +10,7 @@ public class Appointment {
     LocalDateTime bookedAt;
     LocalDateTime arrivedAt;
     private boolean scheduleUpdated;
+    private TimeSlot timeSlot;
 
     public Appointment(String appointmentId,String userId, String status, String serviceName, LocalDateTime requestedStart, LocalDateTime requestedEnd) {
         this.appointmentId = appointmentId;
@@ -40,6 +41,14 @@ public class Appointment {
 
     boolean isScheduleUpdated() {
         return scheduleUpdated;
+    }
+
+    TimeSlot getTimeSlot() {
+        return timeSlot;
+    }
+
+    void setTimeSlot(TimeSlot timeSlot) {
+        this.timeSlot = timeSlot;
     }
 
     void markScheduleUpdated() {

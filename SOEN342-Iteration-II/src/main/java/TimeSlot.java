@@ -1,6 +1,7 @@
 import java.time.LocalDateTime;
 
 public class TimeSlot {
+    private Long slotId;
     private final LocalDateTime start;
     private final LocalDateTime end;
     boolean isAvailable = true;
@@ -15,6 +16,14 @@ public class TimeSlot {
 
     public LocalDateTime getStart() {
         return start;
+    }
+
+    public Long getSlotId() {
+        return slotId;
+    }
+
+    void setSlotId(long slotId) {
+        this.slotId = slotId;
     }
 
     public LocalDateTime getEnd() {

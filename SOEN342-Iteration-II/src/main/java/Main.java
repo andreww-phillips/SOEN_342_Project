@@ -1,13 +1,26 @@
 import java.io.IOException;
 import java.nio.file.*;
+import java.sql.SQLException;
 import java.time.*;
 import java.util.*;
 
 public class Main {
     public static void main(String[] args) {
         Scanner kb = new Scanner(System.in);
-        Map<String, Schedule> schedules = new LinkedHashMap<>();
-        Map<String, User> users = new LinkedHashMap<>();
+        Database database = new Database(Paths.get(System.getProperty("ats.database", "appointments.db")));
+        ScheduleRepository repository = new ScheduleRepository(database);
+        UserRepository userRepository = new UserRepository(database);
+        Map<String, Schedule> schedules;
+        Map<String, User> users;
+        try {
+            database.initialize();
+            schedules = repository.loadAll();
+            users = userRepository.loadAll();
+        } catch (SQLException e) {
+            System.out.println("Database error: " + e.getMessage());
+            kb.close();
+            return;
+        }
         User currentUser = null;
         boolean running = true;
 
@@ -44,7 +57,9 @@ public class Main {
                                 System.out.println("User ID already exists. Please choose a different one.");
                                 break;
                             }
-                            currentUser = new User(newUserId);
+                            User addedUser = new User(newUserId);
+                            userRepository.save(addedUser);
+                            currentUser = addedUser;
                             users.put(newUserId, currentUser);
                             System.out.println("User created successfully! Welcome, " + currentUser.getUserId() + "!");
                             break;
@@ -54,6 +69,8 @@ public class Main {
                         default:
                             System.out.println("Choose 0, 1, or 2.");
                     }
+                } catch (SQLException e) {
+                    System.out.println("Database error: " + e.getMessage());
                 } catch (IllegalArgumentException e) {
                     System.out.println("Invalid input: " + e.getMessage());
                 }
@@ -98,8 +115,10 @@ public class Main {
                             if (name.isEmpty() || profession.isEmpty()) {
                                 throw new IllegalArgumentException("Name and profession are required.");
                             }
-                            schedules.put(id, new Schedule(new HealthcareProfessional(id, name, profession)));
-                            System.out.println("Professional added in memory.");
+                            Schedule added = new Schedule(new HealthcareProfessional(id, name, profession));
+                            repository.save(added);
+                            schedules.put(id, added);
+                            System.out.println("Professional saved.");
                         }
                         break;
 
@@ -134,6 +153,7 @@ public class Main {
                         System.out.print("End time (HH:mm): ");
                         LocalTime end = LocalTime.parse(kb.nextLine().trim());
                         int count = schedule.makeAvailability(from, to, repeat, weekdays, start, end);
+                        repository.save(schedule);
                         System.out.println("Created " + count + " time slots for " + schedule.getProfessional().getName());
                         break;
 
@@ -150,6 +170,7 @@ public class Main {
                         System.out.print("CSV file to import: ");
                         Path source = Paths.get(kb.nextLine().replace("\"", "").trim());
                         CsvHandler.ImportResult result = CsvHandler.importFrom(source, schedules);
+                        repository.saveAll(schedules.values());
                         System.out.println("Imported " + result.slotsImported + " time slots from " + result.rowsRead
                                 + " rows; " + result.professionalsAdded + " new professionals.");
                         if (result.duplicatesSkipped > 0) {
@@ -184,7 +205,7 @@ public class Main {
                             System.out.println("Professional not found.");
                             break;
                         }
-                        
+
                         System.out.print("Appointment ID: ");
                         String appointmentId = kb.nextLine().trim();
                         System.out.print("Service Name: ");
@@ -200,6 +221,7 @@ public class Main {
                         selectedSchedule.updateSchedule(appointmentId, requestedStart, requestedEnd);
                         selectedSchedule.bookAppointment(appointmentId, userId, request.getStatus(),
                                 serviceName, requestedStart, requestedEnd);
+                        repository.save(selectedSchedule);
                         System.out.println("Appointment booked successfully.");
                         break;
                     case "7":
@@ -208,6 +230,14 @@ public class Main {
                         break;
                     default:
                         System.out.println("Choose 0, 1, 2, 3, 4, 5, 6, or 7.");
+                }
+            } catch (SQLException e) {
+                System.out.println("Database error: " + e.getMessage());
+                try {
+                    schedules = repository.loadAll();
+                } catch (SQLException reloadError) {
+                    System.out.println("Could not reload saved schedules: " + reloadError.getMessage());
+                    running = false;
                 }
             } catch (NoSuchFileException e) {
                 System.out.println("File not found: " + e.getFile());
