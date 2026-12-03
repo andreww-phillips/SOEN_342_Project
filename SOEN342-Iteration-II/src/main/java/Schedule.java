@@ -18,6 +18,10 @@ public class Schedule {
         return timeSlots;
     }
 
+    public List<Appointment> getAppointments() {
+        return appointments;
+    }
+
     public void addTimeSlot(TimeSlot slot) {
         timeSlots.add(slot);
     }
@@ -29,11 +33,11 @@ public class Schedule {
         return false;
     }
 
-    public void selectTimeSlot(LocalDateTime start, LocalDateTime end) {
+    public TimeSlot selectTimeSlot(LocalDateTime start, LocalDateTime end) {
         for (TimeSlot slot : timeSlots) {
             if (slot.isAvailable && slot.getStart().equals(start) && slot.getEnd().equals(end)) {
                 slot.setIsAvailable(false);
-                return;
+                return slot;
             }
         }
         throw new IllegalArgumentException("Time slot is not available.");
@@ -108,7 +112,7 @@ public class Schedule {
             throw new IllegalArgumentException("New time slot is not available.");
         }
 
-        selectTimeSlot(newStart, newEnd);
+        appointment.setTimeSlot(selectTimeSlot(newStart, newEnd));
         appointment.requestedStart = newStart;
         appointment.requestedEnd = newEnd;
         appointment.markScheduleUpdated();
