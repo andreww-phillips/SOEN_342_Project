@@ -5,6 +5,8 @@
 - Jalen Bayne 40319433
 - Ashton Levine 40306341
 
+-demo recording link: https://drive.google.com/file/d/1Rv3KtPENxqMf7jJQKOT6UBm0sLrVerup/view?usp=sharing
+
 ## Running the Application with SQLite
 
 Requires JDK 17 or newer. Commands below are for macOS/Linux.
